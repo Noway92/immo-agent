@@ -5,6 +5,7 @@ import logging
 import shutil
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .analyzer import ListingAnalyzer
@@ -17,7 +18,7 @@ from .sources import get_source_adapter, list_registered_sources
 from .sources.gmail_imap import GmailIMAPSource
 from .sources.jinka_api import JinkaAPISource
 from .sources.leboncoin_api import LeboncoinAPISource
-from .storage import Storage
+from .storage import Storage, _parse_iso
 
 
 def _configure_console_utf8() -> None:
@@ -155,38 +156,56 @@ def cmd_baseline(args: argparse.Namespace) -> int:
         source = GmailIMAPSource(cfg.gmail, cfg.secrets)
         headers = source.fetch_all_matching_headers()
         added = storage.mark_emails_seen_bulk(headers)
+        storage.record_source_run("gmail")
+        storage.record_source_run("seloger")
         print(
             f"Baseline Gmail ({cfg.gmail.mailbox}) : {len(headers)} e-mail(s) trouvés "
             f"({added} nouvellement marqués comme vus, sans analyse ni envoi Discord)."
         )
 
     if cfg.leboncoin_api.enabled and cfg.leboncoin_api.search_urls:
-        lbc_src = LeboncoinAPISource(cfg.leboncoin_api)
-        batch = lbc_src.fetch(storage, include_seen=True)
-        for ev in batch.events:
-            storage.record_source_event(ev)
-        added_lbc = sum(
-            1 for item in batch.listings if storage.save_raw_listing(item, status="baseline")
-        )
-        print(
-            f"Baseline Leboncoin : {len(batch.listings)} annonce(s) récupérées "
-            f"({added_lbc} marquées en baseline, 0 envoi Discord)."
-        )
+        ready, reason = storage.is_source_ready("leboncoin", max(600, cfg.leboncoin_api.min_interval_seconds))
+        if not ready:
+            print(
+                f"ATTENTION : Baseline Leboncoin ignoré ({reason}). "
+                "Relance `baseline` après ce délai pour marquer l'existant Leboncoin."
+            )
+        else:
+            lbc_src = LeboncoinAPISource(cfg.leboncoin_api)
+            batch = lbc_src.fetch(storage, include_seen=True)
+            for ev in batch.events:
+                storage.record_source_event(ev)
+                if ev.kind != "ok":
+                    print(f"[Leboncoin {ev.kind}] {ev.message}")
+            added_lbc = sum(
+                1 for item in batch.listings if storage.save_raw_listing(item, status="baseline")
+            )
+            print(
+                f"Baseline Leboncoin : {len(batch.listings)} annonce(s) récupérées "
+                f"({added_lbc} marquées en baseline, 0 envoi Discord)."
+            )
 
     if cfg.jinka_api.enabled:
-        jinka_src = JinkaAPISource(cfg.jinka_api, cfg.secrets)
-        j_batch = jinka_src.fetch(storage, include_seen=True)
-        for ev in j_batch.events:
-            storage.record_source_event(ev)
-            if ev.kind != "ok":
-                print(f"[Jinka {ev.kind}] {ev.message}")
-        added_jinka = sum(
-            1 for item in j_batch.listings if storage.save_raw_listing(item, status="baseline")
-        )
-        print(
-            f"Baseline Jinka : {len(j_batch.listings)} annonce(s) récupérées "
-            f"({added_jinka} marquées en baseline, 0 envoi Discord)."
-        )
+        ready, reason = storage.is_source_ready("jinka", max(300, cfg.jinka_api.min_interval_seconds))
+        if not ready:
+            print(
+                f"ATTENTION : Baseline Jinka ignoré ({reason}). "
+                "Relance `baseline` après ce délai pour marquer l'existant Jinka."
+            )
+        else:
+            jinka_src = JinkaAPISource(cfg.jinka_api, cfg.secrets)
+            j_batch = jinka_src.fetch(storage, include_seen=True)
+            for ev in j_batch.events:
+                storage.record_source_event(ev)
+                if ev.kind != "ok":
+                    print(f"[Jinka {ev.kind}] {ev.message}")
+            added_jinka = sum(
+                1 for item in j_batch.listings if storage.save_raw_listing(item, status="baseline")
+            )
+            print(
+                f"Baseline Jinka : {len(j_batch.listings)} annonce(s) récupérées "
+                f"({added_jinka} marquées en baseline, 0 envoi Discord)."
+            )
     return 0
 
 
@@ -262,7 +281,8 @@ def cmd_test_source(args: argparse.Namespace) -> int:
     storage = Storage(cfg.db_path)
     adapter = get_source_adapter(args.name, cfg)
     batch = adapter.fetch(storage, include_seen=args.include_seen)
-    storage.record_source_run(adapter.name)
+    if batch.events or batch.listings:
+        storage.record_source_run(adapter.name)
     for ev in batch.events:
         if ev.kind in ("blocked", "auth_expired", "error"):
             storage.record_source_event(ev)
@@ -314,7 +334,8 @@ def cmd_stats(args: argparse.Namespace) -> int:
             total_24 = sum(c24.values())
             err = int(st.get("consecutive_errors") or 0)
             status = "OK" if err == 0 else f"ERREUR ({err}x : {st.get('last_error') or ''})"
-            if st.get("cooldown_until"):
+            cd_dt = _parse_iso(st.get("cooldown_until"))
+            if cd_dt and cd_dt > datetime.now(timezone.utc):
                 status += f" [pause jusqu'à {st['cooldown_until']}]"
             print(
                 f"  - {src}: {status} | dernier passage={st.get('last_run_at') or '-'} "

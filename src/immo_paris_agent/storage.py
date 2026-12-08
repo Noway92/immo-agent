@@ -195,6 +195,7 @@ class Storage:
 
                 CREATE TABLE IF NOT EXISTS source_state (
                     source TEXT PRIMARY KEY,
+                    first_seen_at TEXT,
                     last_run_at TEXT,
                     last_success_at TEXT,
                     last_item_at TEXT,
@@ -236,6 +237,10 @@ class Storage:
                     """,
                     preserved_emails,
                 )
+            # Ajoute first_seen_at si une base v2 existait déjà avant cet ajout
+            st_cols = {r["name"] for r in conn.execute("PRAGMA table_info(source_state)").fetchall()}
+            if "first_seen_at" not in st_cols:
+                conn.execute("ALTER TABLE source_state ADD COLUMN first_seen_at TEXT")
 
     # --- E-mails ---
 
@@ -466,11 +471,13 @@ class Storage:
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO source_state (source, last_run_at)
-                VALUES (?, ?)
-                ON CONFLICT(source) DO UPDATE SET last_run_at = excluded.last_run_at
+                INSERT INTO source_state (source, first_seen_at, last_run_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(source) DO UPDATE SET
+                    first_seen_at = COALESCE(source_state.first_seen_at, excluded.first_seen_at),
+                    last_run_at = excluded.last_run_at
                 """,
-                (source, ts),
+                (source, ts, ts),
             )
 
     def record_source_event(self, event: SourceEvent, now: datetime | None = None) -> None:
@@ -487,6 +494,7 @@ class Storage:
             ).fetchone()
             prev = dict(row) if row else {}
 
+            first_seen = prev.get("first_seen_at") or ts
             last_success = prev.get("last_success_at")
             last_item = prev.get("last_item_at")
             cooldown_until = prev.get("cooldown_until")
@@ -497,6 +505,7 @@ class Storage:
                 last_success = ts
                 consec_errors = 0
                 last_error = None
+                cooldown_until = None
                 if event.items_count > 0:
                     last_item = ts
             else:
@@ -508,12 +517,13 @@ class Storage:
             conn.execute(
                 """
                 INSERT INTO source_state (
-                    source, last_run_at, last_success_at, last_item_at,
+                    source, first_seen_at, last_run_at, last_success_at, last_item_at,
                     cooldown_until, consecutive_errors, last_error,
                     alert_active, last_alert_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source) DO UPDATE SET
+                    first_seen_at = COALESCE(source_state.first_seen_at, excluded.first_seen_at),
                     last_run_at = excluded.last_run_at,
                     last_success_at = excluded.last_success_at,
                     last_item_at = excluded.last_item_at,
@@ -523,6 +533,7 @@ class Storage:
                 """,
                 (
                     event.source,
+                    first_seen,
                     ts,
                     last_success,
                     last_item,

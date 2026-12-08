@@ -48,7 +48,9 @@ def evaluate_health_alerts(
 ) -> list[tuple[str, str]]:
     """Évalue erreurs/blocages/jeton expiré et silences diurnes.
 
-    Retourne une liste de `(source, message)` à poster sur Discord et met à jour l'état d'alerte en base.
+    Retourne une liste de `(source, message)` à envoyer sur Discord.
+    L'appelant doit marquer `storage.set_source_alert_state(src, active=True, alerted_at=now)`
+    UNIQUEMENT après le succès de l'envoi Discord (pour ne pas avaler une alerte sur erreur réseau).
     """
     if not cfg.health.enabled:
         return []
@@ -83,19 +85,23 @@ def evaluate_health_alerts(
                 if is_auth_expired:
                     msg = f"⚠️ [{src}] {last_err.split(':', 1)[-1].strip()}"
                 elif is_blocked:
-                    until_str = f" (pause jusqu'à {cooldown_dt.astimezone(_PARIS_TZ).strftime('%H:%M')})" if in_cooldown and cooldown_dt else ""
+                    until_str = (
+                        f" (pause jusqu'à {cooldown_dt.astimezone(_PARIS_TZ).strftime('%H:%M')})"
+                        if in_cooldown and cooldown_dt
+                        else ""
+                    )
                     msg = f"⚠️ [{src}] Source bloquée{until_str} : {last_err}"
                 else:
                     msg = f"⚠️ [{src}] {consec_err} erreurs consécutives : {last_err}"
                 alerts.append((src, msg))
-                storage.set_source_alert_state(src, active=True, alerted_at=now_utc)
             continue
 
         # --- Signal 2 : Silence (diurne 08h-22h Paris uniquement) ---
+        # Utilise last_item_at, ou first_seen_at si aucun élément n'a encore été vu (ne recule jamais sur cycle vide)
         silence_h = int(cfg.health.silence_hours.get(src, 0))
         last_item_dt = _parse_iso(st.get("last_item_at"))
-        last_success_dt = _parse_iso(st.get("last_success_at"))
-        ref_dt = last_item_dt or last_success_dt
+        first_seen_dt = _parse_iso(st.get("first_seen_at"))
+        ref_dt = last_item_dt or first_seen_dt
 
         is_silent = False
         silent_hours_actual = 0.0
@@ -110,7 +116,6 @@ def evaluate_health_alerts(
                     f"(seuil : {silence_h} h). Vérifie ton alerte ou la connexion."
                 )
                 alerts.append((src, msg))
-                storage.set_source_alert_state(src, active=True, alerted_at=now_utc)
         elif alert_active and consec_err == 0:
             # Reprise confirmée -> on clôt l'épisode pour permettre de futures alertes
             storage.set_source_alert_state(src, active=False)

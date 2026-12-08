@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from datetime import datetime, timezone
+
 from .analyzer import ListingAnalyzer
 from .commute import CommuteCalculator, CommuteEvaluation
 from .config import AppConfig
@@ -14,12 +16,13 @@ from .sources.gmail_imap import GmailIMAPSource
 from .sources.jinka_api import JinkaAPISource
 from .sources.leboncoin_api import LeboncoinAPISource
 from .sources.seloger_mail import (
+    ResolutionCapReached,
     SeLogerResolver,
     block_to_listing,
     is_seloger_sender,
     parse_seloger_email,
 )
-from .storage import Storage
+from .storage import Storage, listing_canonical_id
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +80,8 @@ class AgentPipeline:
                 )
                 report.emails_fetched = len(emails)
                 processed_uids: list[str] = []
-                seloger_items_seen = 0
+                seloger_new_items = 0
+                seloger_had_parse_fail = False
 
                 for mail in emails:
                     if report.discord_sent >= cards_budget:
@@ -85,8 +89,10 @@ class AgentPipeline:
                         break
 
                     if is_seloger_sender(mail.sender):
-                        all_ok, n_items = self._process_seloger_email(mail, report, cards_budget)
-                        seloger_items_seen += n_items
+                        all_ok, n_new, parse_failed = self._process_seloger_email(mail, report, cards_budget)
+                        seloger_new_items += n_new
+                        if parse_failed:
+                            seloger_had_parse_fail = True
                         if all_ok:
                             self.storage.mark_email_seen(mail.message_id, "seloger", mail.sender, mail.subject)
                             processed_uids.append(mail.uid)
@@ -95,6 +101,8 @@ class AgentPipeline:
                     logger.info("Nouvel e-mail [%s] : %s", mail.source, mail.subject)
                     analyzed = self.analyzer.analyze_email(mail)
                     report.ai_calls += self.analyzer.last_ai_calls
+                    if self.analyzer.last_ai_calls:
+                        self.storage.increment_counter("ai_calls", self.analyzer.last_ai_calls)
                     report.listings_analyzed += len(analyzed)
 
                     all_ok = True
@@ -105,6 +113,10 @@ class AgentPipeline:
                     if all_ok:
                         self.storage.mark_email_seen(mail.message_id, mail.source, mail.sender, mail.subject)
                         processed_uids.append(mail.uid)
+                        if mail.source != "autre":
+                            self.storage.record_source_event(
+                                SourceEvent(source=mail.source, kind="ok", items_count=len(analyzed))
+                            )
                     else:
                         logger.warning(
                             "E-mail '%s' non marqué comme traité suite à un échec Discord (sera retenté).",
@@ -118,10 +130,14 @@ class AgentPipeline:
                 self.storage.record_source_event(
                     SourceEvent(source="gmail", kind="ok", items_count=len(emails))
                 )
-                if seloger_items_seen > 0:
-                    self.storage.record_source_event(
-                        SourceEvent(source="seloger", kind="ok", items_count=seloger_items_seen)
-                    )
+                if not seloger_had_parse_fail:
+                    # Enregistre au moins first_seen_at / last_run pour que la surveillance de silence SeLoger soit active dès le 1er cycle
+                    if seloger_new_items > 0:
+                        self.storage.record_source_event(
+                            SourceEvent(source="seloger", kind="ok", items_count=seloger_new_items)
+                        )
+                    else:
+                        self.storage.record_source_run("seloger")
                 if self.seloger_resolver.resolutions_done:
                     self.storage.increment_counter("seloger_resolutions", self.seloger_resolver.resolutions_done)
                 if self.seloger_resolver.forbidden_url_hits:
@@ -180,21 +196,23 @@ class AgentPipeline:
             self.process_structured_listings(structured_queue, report, cards_budget=cards_budget)
 
         # 3. Surveillance de santé (silences diurnes, blocages, jeton Jinka expiré)
-        for src_name, alert_msg in evaluate_health_alerts(self.cfg, self.storage):
+        alert_now = datetime.now(timezone.utc)
+        for src_name, alert_msg in evaluate_health_alerts(self.cfg, self.storage, now=alert_now):
             try:
                 self.discord.send_alert(alert_msg)
+                self.storage.set_source_alert_state(src_name, active=True, alerted_at=alert_now)
                 self.storage.increment_counter(f"health_alerts:{src_name}")
             except Exception as exc:
                 logger.error("Impossible d'envoyer l'alerte santé [%s] sur Discord : %s", src_name, exc)
 
         return report
 
-    def _process_seloger_email(self, mail, report: CycleReport, cards_budget: int) -> tuple[bool, int]:
-        """Parse et résout un e-mail SeLoger. Retourne `(email_complet, nb_blocs_vus)`."""
+    def _process_seloger_email(self, mail, report: CycleReport, cards_budget: int) -> tuple[bool, int, bool]:
+        """Parse et résout un e-mail SeLoger. Retourne `(email_complet, nb_nouveaux_blocs, parse_failed)`."""
         parsed = parse_seloger_email(mail, self.cfg.gmail.seloger_ignore_subject_patterns)
         if parsed.is_newsletter:
             logger.info("Newsletter SeLoger ignorée : %s", mail.subject)
-            return True, 0
+            return True, 0, False
 
         if parsed.parse_failed:
             logger.warning("Parseur SeLoger : 0 bloc trouvé sur '%s' — repli sur le chemin IA.", mail.subject)
@@ -203,19 +221,27 @@ class AgentPipeline:
             )
             analyzed = self.analyzer.analyze_email(mail)
             report.ai_calls += self.analyzer.last_ai_calls
+            if self.analyzer.last_ai_calls:
+                self.storage.increment_counter("ai_calls", self.analyzer.last_ai_calls)
             report.listings_analyzed += len(analyzed)
             all_ok = True
             for item in analyzed:
                 if not self._process_fallback_analyzed_item(item, report, cards_budget):
                     all_ok = False
-            return all_ok, len(analyzed)
+            return all_ok, len(analyzed), True
 
         resolved_listings: list[Listing] = []
         has_pending = False
         for block in parsed.blocks:
             if self.storage.is_resolution_abandoned(block.tracking_hash):
                 continue
-            resolved = self.seloger_resolver.resolve(block, storage=self.storage)
+            try:
+                resolved = self.seloger_resolver.resolve(block, storage=self.storage)
+            except ResolutionCapReached:
+                # Plafond atteint : reporté au cycle suivant SANS compter comme un échec
+                has_pending = True
+                continue
+
             if resolved is None:
                 attempts, abandoned = self.storage.record_resolution_failure(
                     block.tracking_hash, mail.message_id, max_attempts=3
@@ -256,14 +282,17 @@ class AgentPipeline:
             resolved_listings.append(block_to_listing(block, clean_url, site_id, published_at=mail.date))
 
         all_delivered = True
+        new_count = 0
         if resolved_listings:
             before_errors = report.errors
+            before_seen = report.listings_new + report.listings_rejected
             done_ids = set(self.process_structured_listings(resolved_listings, report, cards_budget=cards_budget))
+            new_count = (report.listings_new + report.listings_rejected) - before_seen
             expected_ids = {f"seloger:{it.site_id}" for it in resolved_listings if it.site_id}
             if report.errors > before_errors or not expected_ids.issubset(done_ids):
                 all_delivered = False
 
-        return (not has_pending and all_delivered), len(parsed.blocks)
+        return (not has_pending and all_delivered), new_count, False
 
     def process_structured_listings(
         self,
@@ -279,14 +308,17 @@ class AgentPipeline:
         budget = cards_budget if cards_budget is not None else max(1, self.cfg.polling.max_cards_per_cycle)
         survivors: list[tuple[Listing, list[str], CommuteEvaluation]] = []
         processed_ids: list[str] = []
+        seen_in_batch: set[str] = set()
 
         for raw in listings:
-            if self.storage.is_listing_seen(
+            cid = listing_canonical_id(raw.url, raw.site, raw.title, raw.price, site_id=raw.site_id)
+            if cid in seen_in_batch or self.storage.is_listing_seen(
                 raw.url, raw.site, raw.title, raw.price, site_id=raw.site_id
             ):
                 if raw.site_id:
                     processed_ids.append(f"{raw.site}:{raw.site_id}")
                 continue
+            seen_in_batch.add(cid)
 
             verdict = evaluate_hard_rules(
                 price=raw.price,
@@ -385,6 +417,9 @@ class AgentPipeline:
         if not verdict.accepted:
             if self.storage.save_listing(item, status="rejected", reason=verdict.reject_reason):
                 report.listings_rejected += 1
+                reason_key = (verdict.reject_reason or "autre").split(" ", 1)[0]
+                self.storage.increment_counter(f"seen:{item.source}")
+                self.storage.increment_counter(f"rejected:{reason_key}")
                 logger.info("Annonce e-mail rejetée [%s] (%s) : %s", item.source, verdict.reject_reason, item.title)
             return True
 
@@ -392,6 +427,8 @@ class AgentPipeline:
         if commute_ev.rejected:
             if self.storage.save_listing(item, status="rejected", reason=commute_ev.reject_reason):
                 report.listings_rejected += 1
+                self.storage.increment_counter(f"seen:{item.source}")
+                self.storage.increment_counter("rejected:trajet_trop_long")
                 logger.info("Annonce e-mail rejetée trajet [%s] (%s) : %s", item.source, commute_ev.reject_reason, item.title)
             return True
 

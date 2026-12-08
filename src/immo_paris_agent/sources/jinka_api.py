@@ -198,7 +198,12 @@ class JinkaAPISource:
                 return
 
             alerts_payload = alerts_resp.json()
-            alerts = alerts_payload if isinstance(alerts_payload, list) else alerts_payload.get("alerts", [])
+            if isinstance(alerts_payload, list):
+                alerts = alerts_payload
+            elif isinstance(alerts_payload, dict):
+                alerts = alerts_payload.get("alerts") or []
+            else:
+                alerts = []
             for alert in alerts:
                 if not isinstance(alert, dict):
                     continue
@@ -227,10 +232,18 @@ class JinkaAPISource:
                         )
                         return
                     if dash_resp.status_code >= 400:
-                        logger.warning("Jinka dashboard %s page %d HTTP %s", alert_id, page, dash_resp.status_code)
+                        msg = _mask_secret(
+                            f"Jinka dashboard {alert_id} page {page} HTTP {dash_resp.status_code}",
+                            token,
+                        )
+                        logger.warning("%s", msg)
+                        events.append(SourceEvent(source=self.name, kind="error", message=msg))
                         break
 
                     dash = dash_resp.json()
+                    if not isinstance(dash, dict):
+                        events.append(SourceEvent(source=self.name, kind="error", message="Réponse Jinka dashboard invalide"))
+                        break
                     ads = dash.get("ads") or dash.get("listings") or []
                     if not isinstance(ads, list) or not ads:
                         break
@@ -266,7 +279,7 @@ class JinkaAPISource:
             if self._injected_client is not None:
                 _run_with_client(self._injected_client)
             else:
-                with httpx.Client(timeout=20.0) as client:
+                with httpx.Client(timeout=20.0, follow_redirects=False) as client:
                     _run_with_client(client)
         except Exception as exc:
             safe_msg = _mask_secret(f"Erreur réseau Jinka : {exc}", token)

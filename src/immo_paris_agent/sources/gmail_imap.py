@@ -291,13 +291,15 @@ class GmailIMAPSource:
                 )
                 if f_status != "OK" or not f_data:
                     continue
-                for item in f_data:
+                for idx_item, item in enumerate(f_data):
                     if not isinstance(item, tuple) or len(item) < 2:
                         continue
                     meta_bytes, hdr_bytes = item[0], item[1]
                     if not isinstance(hdr_bytes, (bytes, bytearray)):
                         continue
                     uid = _extract_uid_from_fetch_meta(meta_bytes if isinstance(meta_bytes, bytes) else b"")
+                    if not uid and idx_item + 1 < len(f_data) and isinstance(f_data[idx_item + 1], bytes):
+                        uid = _extract_uid_from_fetch_meta(f_data[idx_item + 1])
                     hdr_msg = email.message_from_bytes(hdr_bytes)
                     sender = decode_mime_header(hdr_msg.get("From"))
                     if not sender_matches_domains(sender, self.cfg.allowed_domains):

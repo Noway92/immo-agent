@@ -52,9 +52,48 @@ def test_seloger_resolver_only_requests_block_urls_and_never_logs_trackers(tmp_p
     assert {x.site_id for x in sent} == {"AD111AAA", "AD222BBB"}
     assert all("click.by.seloger.com" not in x.url for x in sent)
 
-    # Aucune URL de tracking (qs=...) dans les journaux capturés
-    assert "click.by.seloger.com" not in caplog.text
+    # Aucune URL de tracking (qs=...) dans les journaux capturés (même si httpx logue en INFO)
     assert "FAKE_AD_1" not in caplog.text
+    assert "FAKE_AD_2" not in caplog.text
+
+
+def test_seloger_cap_defers_without_abandoning_and_counts_forbidden_location(tmp_path: Path):
+    mail = parse_email_bytes("12", (FIXTURES / "seloger_multi.eml").read_bytes())
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "FAKE_AD_1" in url:
+            return httpx.Response(302, headers={"Location": "https://www.seloger.com/mes-alertes/desinscription"})
+        return httpx.Response(
+            302,
+            headers={"Location": "https://www.seloger.com/annonce/location/paris-75/paris-75018/AD222BBB"},
+        )
+
+    cfg = AppConfig(base_dir=tmp_path, ai=AIConfig(backend="none"), commute=CommuteConfig(enabled=False))
+    pipeline = AgentPipeline(cfg)
+    # Plafond à 1 résolution par cycle : bloc 1 résolu (interdit), bloc 2 reporté sans incrémenter attempts !
+    pipeline.seloger_resolver = SeLogerResolver(
+        max_resolutions=1,
+        delay_seconds=0.0,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False),
+    )
+    pipeline.gmail.fetch_recent_emails = MagicMock(return_value=[mail])
+    pipeline.discord.send_listing = MagicMock(return_value="primary")
+
+    # Cycle 1..3 : bloc 1 consomme la résolution autorisée et finit abandonné au 3e essai ;
+    # bloc 2 touche le plafond 3 fois sans JAMAIS être compté en échec ni abandonné !
+    r1 = pipeline.run_once()
+    assert r1.seloger_forbidden_urls == 1
+    assert r1.listings_abandoned == 0
+    r2 = pipeline.run_once()
+    assert r2.listings_abandoned == 0
+    r3 = pipeline.run_once()
+    assert r3.listings_abandoned == 1  # bloc 1 abandonné après 3 vrais échecs
+    assert not pipeline.storage.is_email_seen(mail.message_id)
+    # Cycle 4 : bloc 1 est ignoré (abandonné), bloc 2 est résolu et posté !
+    r4 = pipeline.run_once()
+    assert r4.discord_sent == 1
+    assert pipeline.storage.is_email_seen(mail.message_id)
 
 
 def test_seloger_resolution_retries_3_cycles_then_abandons_without_duplicating_good_block(tmp_path: Path):

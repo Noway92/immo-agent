@@ -10,6 +10,7 @@ from urllib.parse import urlparse, urlunparse
 
 import httpx
 
+from ..commute import extract_location_from_url
 from ..models import Listing, RawEmail, SourceBatch, SourceEvent
 from .gmail_imap import GmailIMAPSource, sender_matches_domains
 
@@ -24,6 +25,48 @@ _ALLOWED_TRACKER_HOSTS = {"click.by.seloger.com"}
 _ALLOWED_DEST_HOSTS = {"www.seloger.com", "seloger.com"}
 _SELOGER_AD_PATH_RE = re.compile(r"^/annonce/location/.+/([A-Za-z0-9]+)/?$", re.IGNORECASE)
 _FORBIDDEN_DEST_FRAGMENTS = ("/mes-alertes", "desinscription", "désinscription", "unsubscribe")
+_MASK_TRACKER_RE = re.compile(r"https?://click\.by\.seloger\.com/\S+", re.IGNORECASE)
+
+
+class ResolutionCapReached(Exception):
+    """Plafond de résolutions par cycle atteint (report au cycle suivant, pas un échec)."""
+
+
+class _MaskSeLogerTrackerFilter(logging.Filter):
+    """Masque toute URL click.by.seloger.com dans les logs httpx/httpcore."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str) and "click.by.seloger.com" in record.msg:
+            record.msg = _MASK_TRACKER_RE.sub("https://click.by.seloger.com/?qs=***", record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    _MASK_TRACKER_RE.sub("https://click.by.seloger.com/?qs=***", str(a))
+                    if "click.by.seloger.com" in str(a)
+                    else a
+                    for a in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    k: (
+                        _MASK_TRACKER_RE.sub("https://click.by.seloger.com/?qs=***", str(v))
+                        if "click.by.seloger.com" in str(v)
+                        else v
+                    )
+                    for k, v in record.args.items()
+                }
+        return True
+
+
+def _install_tracker_log_filter() -> None:
+    flt = _MaskSeLogerTrackerFilter()
+    for name in ("httpx", "httpcore"):
+        lg = logging.getLogger(name)
+        if not any(isinstance(f, _MaskSeLogerTrackerFilter) for f in lg.filters):
+            lg.addFilter(flt)
+
+
+_install_tracker_log_filter()
 _TRACKING_URL_RE = re.compile(r"^https://click\.by\.seloger\.com/\S+$", re.IGNORECASE)
 _PRICE_LINE_RE = re.compile(
     r"(\d[\d\s\u202f\xa0]{2,6})\s*€\s*/\s*mois(?:\s+(.*))?$",
@@ -278,7 +321,7 @@ class SeLogerResolver:
 
         if self.resolutions_done >= self.max_resolutions:
             logger.warning("Plafond de %d résolutions SeLoger/cycle atteint (hash=%s).", self.max_resolutions, h)
-            return None
+            raise ResolutionCapReached(f"Plafond de {self.max_resolutions} résolutions atteint")
 
         if self.resolutions_done > 0 and self.delay_seconds > 0:
             time.sleep(self.delay_seconds)
@@ -317,6 +360,14 @@ class SeLogerResolver:
 
 
 def block_to_listing(block: SeLogerBlock, resolved_url: str, site_id: str, published_at: str = "") -> Listing:
+    zipcode = block.zipcode
+    city = block.city
+    if not zipcode:
+        url_zip, url_city = extract_location_from_url(resolved_url)
+        if url_zip:
+            zipcode = url_zip
+        if not city and url_city:
+            city = url_city
     desc_parts = [block.snippet]
     if block.different_location:
         desc_parts.append("Note SeLoger : Localisation différente de l'alerte.")
@@ -330,8 +381,8 @@ def block_to_listing(block: SeLogerBlock, resolved_url: str, site_id: str, publi
         surface=block.surface,
         rooms=block.rooms,
         bedrooms=block.bedrooms,
-        zipcode=block.zipcode,
-        city=block.city,
+        zipcode=zipcode,
+        city=city,
         neighborhood=block.neighborhood,
         published_at=published_at or None,
     )
@@ -371,7 +422,10 @@ class SeLogerMailAdapter:
                 continue
             for block in parsed.blocks:
                 # En mode test-source, cache en mémoire uniquement (pas d'écriture DB)
-                resolved = self.resolver.resolve(block, storage=None)
+                try:
+                    resolved = self.resolver.resolve(block, storage=None)
+                except ResolutionCapReached:
+                    break
                 if not resolved:
                     continue
                 clean_url, site_id = resolved

@@ -44,12 +44,12 @@ lat = 48.7878
 lon = 2.2171
 
 [applicants]
-# Utilisé par l'IA pour rédiger un message de candidature personnalisé prêt à copier-coller
-names = "Prénom 1 et Prénom 2"
-situation = "Deux amis jeunes actifs / étudiants en recherche d'un T3 (2 chambres) longue durée"
-combined_income = "Ex: 5 500 € net/mois à deux (ou garants solides + DossierFacile)"
-guarantors = "Garants familiaux / Garantie Visale"
-move_in_date = "Dès que possible / flexible"
+# À compléter avec ton pote (tant que des crochets [...] restent, la carte affiche "Brouillon indisponible")
+names = "[Prénom 1] et [Prénom 2]"
+situation = "Deux amis en recherche d'un T3 (2 chambres) longue durée"
+combined_income = "[Ex: 5 500 € net/mois cumulés ou statut]"
+guarantors = "[Ex: Garants familiaux / Garantie Visale]"
+move_in_date = "[Ex: Dès que possible / Date souhaitée]"
 dossier_facile_url = ""        # Optionnel : lien de votre DossierFacile commun
 
 [polling]
@@ -86,7 +86,7 @@ enabled = false
 api_base_url = "https://api.jinka.fr/apiv2"
 
 [sources.leboncoin_api]
-# Optionnel : interroge l'API mobile Leboncoin directement (nécessite `uv sync --extra leboncoin`)
+# Optionnel : interroge l'API mobile Leboncoin directement via `lbc` (installé par défaut)
 enabled = false
 # Colle ici une ou plusieurs URLs de recherche copiées depuis leboncoin.fr (avec tes filtres exacts)
 search_urls = []

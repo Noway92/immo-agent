@@ -216,7 +216,7 @@ class CommuteCalculator:
                     if info:
                         results.append(info)
 
-        if results:
+        if len(results) == len(self.cfg.commute.destinations):
             self._origin_cache[cache_key] = list(results)
         return results
 

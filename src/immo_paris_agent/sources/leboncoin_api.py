@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from ..config import LeboncoinSourceConfig
 from ..models import Listing, SourceBatch, SourceEvent
@@ -17,10 +18,10 @@ _CATCHUP_PAGES = 3
 
 
 def _ensure_newest_sort(url: str) -> str:
-    if "sort=" in url:
-        return url
-    sep = "&" if "?" in url else "?"
-    return f"{url}{sep}sort=time&order=desc"
+    parsed = urlparse(url)
+    params = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k.lower() not in ("sort", "order")]
+    params.extend([("sort", "time"), ("order", "desc")])
+    return urlunparse(parsed._replace(query=urlencode(params, safe=",")))
 
 
 def _extract_attr_map(ad: Any) -> dict[str, Any]:
@@ -114,7 +115,8 @@ class LeboncoinAPISource:
                     result = client.search(url=search_url, page=page, limit=35)
                 except Exception as exc:
                     msg = str(exc)
-                    if "403" in msg or "datadome" in msg.lower():
+                    exc_sig = f"{type(exc).__name__} {msg}".lower()
+                    if "403" in exc_sig or "datadome" in exc_sig:
                         logger.warning(
                             "Leboncoin bloqué (DataDome/403). Pause persistée de 30 minutes."
                         )

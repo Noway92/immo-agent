@@ -123,3 +123,20 @@ def test_jinka_refuses_non_jinka_base_url(tmp_path: Path):
     assert called is False
     assert batch.events[0].kind == "error"
     assert "refusée" in batch.events[0].message
+
+
+def test_jinka_dashboard_500_emits_error_not_ok(tmp_path: Path):
+    storage = Storage(tmp_path / "jinka_500.db")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/alert"):
+            return httpx.Response(200, json=[{"id": "alert-1"}])
+        return httpx.Response(500, text="Internal error")
+
+    cfg = JinkaSourceConfig(enabled=True, api_base_url="https://api.jinka.fr/apiv2")
+    secrets = SecretsConfig(jinka_access_token="TOK")
+    src = JinkaAPISource(cfg, secrets, http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    batch = src.fetch(storage)
+
+    assert any(e.kind == "error" for e in batch.events)
+    assert not any(e.kind == "ok" for e in batch.events)

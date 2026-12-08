@@ -35,7 +35,12 @@ def test_silence_alert_daytime_once_no_repeat_resumes_and_silent_at_night(tmp_pa
     assert alerts1[0][0] == "seloger"
     assert alerts1[0][1].startswith("⚠️")
 
-    # 1h plus tard -> PAS de répétition (même épisode)
+    # Si l'envoi Discord échoue (on n'appelle pas set_source_alert_state), l'alerte est bien retentée
+    alerts_retry = evaluate_health_alerts(cfg, storage, now=t_alert + timedelta(minutes=5))
+    assert len(alerts_retry) == 1
+
+    # Après succès Discord, on enregistre l'état d'alerte -> pas de répétition
+    storage.set_source_alert_state("seloger", active=True, alerted_at=t_alert)
     assert evaluate_health_alerts(cfg, storage, now=t_alert + timedelta(hours=1)) == []
 
     # Reprise : une annonce arrive -> épisode clos
@@ -52,6 +57,22 @@ def test_silence_alert_daytime_once_no_repeat_resumes_and_silent_at_night(tmp_pa
     t_morning = datetime(2026, 12, 10, 8, 30, tzinfo=timezone.utc)
     alerts2 = evaluate_health_alerts(cfg, storage, now=t_morning)
     assert len(alerts2) == 1 and alerts2[0][0] == "seloger"
+
+
+def test_silence_detected_even_when_zero_items_seen_since_baseline(tmp_path: Path):
+    cfg = AppConfig(
+        base_dir=tmp_path,
+        health=HealthConfig(enabled=True, silence_hours={"seloger": 6, "jinka": 12, "leboncoin": 12, "gensdeconfiance": 0}),
+    )
+    storage = Storage(tmp_path / "zero.db")
+    t0 = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
+    storage.record_source_run("seloger", now=t0)
+    # Plusieurs cycles sans annonce ne doivent PAS repousser first_seen_at
+    storage.record_source_run("seloger", now=t0 + timedelta(hours=3))
+    storage.record_source_run("seloger", now=t0 + timedelta(hours=5))
+
+    alerts = evaluate_health_alerts(cfg, storage, now=t0 + timedelta(hours=7))
+    assert len(alerts) == 1 and alerts[0][0] == "seloger"
 
 
 def test_auth_expired_and_blocked_and_consecutive_errors_alert_immediately(tmp_path: Path):
@@ -82,6 +103,7 @@ def test_auth_expired_and_blocked_and_consecutive_errors_alert_immediately(tmp_p
     assert len(alerts) == 1
     assert alerts[0][0] == "jinka"
     assert "LA_API_TOKEN" in alerts[0][1]
+    storage.set_source_alert_state("jinka", active=True, alerted_at=t0 + timedelta(seconds=10))
 
     # 3e erreur Leboncoin -> alerte déclenchée
     storage.record_source_event(SourceEvent(source="leboncoin", kind="error", message="timeout 3"), now=t0 + timedelta(minutes=1))
