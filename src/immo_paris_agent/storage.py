@@ -204,6 +204,21 @@ class Storage:
                     alert_active INTEGER NOT NULL DEFAULT 0,
                     last_alert_at TEXT
                 );
+
+                CREATE TABLE IF NOT EXISTS resolved_trackers (
+                    tracker_hash TEXT PRIMARY KEY,
+                    resolved_url TEXT NOT NULL,
+                    site_id TEXT NOT NULL,
+                    resolved_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS pending_resolutions (
+                    tracker_hash TEXT PRIMARY KEY,
+                    email_key TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             if preserved_emails:
@@ -374,6 +389,61 @@ class Storage:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM seen_listings WHERE status = 'rejected'")
             return cur.rowcount
+
+    # --- Cache de résolution SeLoger & reprises ---
+
+    def get_resolved_tracker(self, t_hash: str) -> tuple[str, str] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT resolved_url, site_id FROM resolved_trackers WHERE tracker_hash = ?",
+                (t_hash,),
+            ).fetchone()
+            if row:
+                return str(row["resolved_url"]), str(row["site_id"])
+            return None
+
+    def save_resolved_tracker(self, t_hash: str, resolved_url: str, site_id: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO resolved_trackers (tracker_hash, resolved_url, site_id, resolved_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (t_hash, resolved_url, site_id, now),
+            )
+            conn.execute("DELETE FROM pending_resolutions WHERE tracker_hash = ?", (t_hash,))
+
+    def record_resolution_failure(self, t_hash: str, email_key: str, max_attempts: int = 3) -> tuple[int, bool]:
+        """Incrémente le compteur d'essais d'un tracker ; retourne (attempts, is_abandoned)."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT attempts, status FROM pending_resolutions WHERE tracker_hash = ?",
+                (t_hash,),
+            ).fetchone()
+            attempts = (int(row["attempts"]) if row else 0) + 1
+            abandoned = attempts >= max_attempts
+            status = "abandoned" if abandoned else "pending"
+            conn.execute(
+                """
+                INSERT INTO pending_resolutions (tracker_hash, email_key, attempts, status, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(tracker_hash) DO UPDATE SET
+                    attempts = excluded.attempts,
+                    status = excluded.status,
+                    updated_at = excluded.updated_at
+                """,
+                (t_hash, email_key, attempts, status, now),
+            )
+            return attempts, abandoned
+
+    def is_resolution_abandoned(self, t_hash: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT status FROM pending_resolutions WHERE tracker_hash = ?", (t_hash,)
+            ).fetchone()
+            return bool(row and row["status"] == "abandoned")
 
     # --- État des sources & garde-fous persistés ---
 

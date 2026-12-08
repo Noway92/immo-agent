@@ -12,6 +12,12 @@ from .rules import evaluate_hard_rules
 from .sources.gmail_imap import GmailIMAPSource
 from .sources.jinka_api import JinkaAPISource
 from .sources.leboncoin_api import LeboncoinAPISource
+from .sources.seloger_mail import (
+    SeLogerResolver,
+    block_to_listing,
+    is_seloger_sender,
+    parse_seloger_email,
+)
 from .storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -24,6 +30,9 @@ class CycleReport:
     listings_analyzed: int = 0
     listings_new: int = 0
     listings_rejected: int = 0
+    listings_abandoned: int = 0
+    seloger_resolutions: int = 0
+    seloger_forbidden_urls: int = 0
     ai_calls: int = 0
     discord_sent: int = 0
     errors: int = 0
@@ -39,6 +48,10 @@ class AgentPipeline:
         self.commute = CommuteCalculator(cfg)
         self.discord = DiscordNotifier(cfg)
         self.gmail = GmailIMAPSource(cfg.gmail, cfg.secrets)
+        self.seloger_resolver = SeLogerResolver(
+            max_resolutions=cfg.gmail.seloger_max_resolutions_per_run,
+            delay_seconds=cfg.gmail.seloger_resolve_delay_seconds,
+        )
         self.jinka = JinkaAPISource(cfg.jinka_api, cfg.secrets)
         self.leboncoin = LeboncoinAPISource(cfg.leboncoin_api)
 
@@ -52,8 +65,9 @@ class AgentPipeline:
         report = CycleReport()
         cards_budget = max(1, self.cfg.polling.max_cards_per_cycle)
 
-        # 1. Alertes Gmail (chemin IA de secours pour expéditeurs sans adaptateur structuré)
+        # 1. Alertes Gmail : SeLoger via adaptateur structuré, autres via chemin IA de secours
         if self.cfg.gmail.enabled:
+            self.seloger_resolver.reset_cycle_counters()
             try:
                 lookback = self.storage.gmail_lookback_days(self.cfg.gmail.lookback_days)
                 emails = self.gmail.fetch_recent_emails(
@@ -62,11 +76,21 @@ class AgentPipeline:
                 )
                 report.emails_fetched = len(emails)
                 processed_uids: list[str] = []
+                seloger_items_seen = 0
 
                 for mail in emails:
                     if report.discord_sent >= cards_budget:
                         logger.info("Plafond de %d cartes par cycle atteint : reliquat repris au cycle suivant.", cards_budget)
                         break
+
+                    if is_seloger_sender(mail.sender):
+                        all_ok, n_items = self._process_seloger_email(mail, report, cards_budget)
+                        seloger_items_seen += n_items
+                        if all_ok:
+                            self.storage.mark_email_seen(mail.message_id, "seloger", mail.sender, mail.subject)
+                            processed_uids.append(mail.uid)
+                        continue
+
                     logger.info("Nouvel e-mail [%s] : %s", mail.source, mail.subject)
                     analyzed = self.analyzer.analyze_email(mail)
                     report.ai_calls += self.analyzer.last_ai_calls
@@ -88,9 +112,15 @@ class AgentPipeline:
 
                 if processed_uids and self.cfg.gmail.mark_as_read:
                     self.gmail.mark_as_read(processed_uids)
+                report.seloger_resolutions += self.seloger_resolver.resolutions_done
+                report.seloger_forbidden_urls += self.seloger_resolver.forbidden_url_hits
                 self.storage.record_source_event(
                     SourceEvent(source="gmail", kind="ok", items_count=len(emails))
                 )
+                if seloger_items_seen > 0:
+                    self.storage.record_source_event(
+                        SourceEvent(source="seloger", kind="ok", items_count=seloger_items_seen)
+                    )
             except Exception as exc:
                 report.errors += 1
                 logger.error("Erreur source Gmail IMAP : %s", exc)
@@ -122,6 +152,81 @@ class AgentPipeline:
             self.process_structured_listings(structured_queue, report, cards_budget=cards_budget)
 
         return report
+
+    def _process_seloger_email(self, mail, report: CycleReport, cards_budget: int) -> tuple[bool, int]:
+        """Parse et résout un e-mail SeLoger. Retourne `(email_complet, nb_blocs_vus)`."""
+        parsed = parse_seloger_email(mail, self.cfg.gmail.seloger_ignore_subject_patterns)
+        if parsed.is_newsletter:
+            logger.info("Newsletter SeLoger ignorée : %s", mail.subject)
+            return True, 0
+
+        if parsed.parse_failed:
+            logger.warning("Parseur SeLoger : 0 bloc trouvé sur '%s' — repli sur le chemin IA.", mail.subject)
+            self.storage.record_source_event(
+                SourceEvent(source="seloger", kind="parse_failed", message=mail.subject)
+            )
+            analyzed = self.analyzer.analyze_email(mail)
+            report.ai_calls += self.analyzer.last_ai_calls
+            report.listings_analyzed += len(analyzed)
+            all_ok = True
+            for item in analyzed:
+                if not self._process_fallback_analyzed_item(item, report, cards_budget):
+                    all_ok = False
+            return all_ok, len(analyzed)
+
+        resolved_listings: list[Listing] = []
+        has_pending = False
+        for block in parsed.blocks:
+            if self.storage.is_resolution_abandoned(block.tracking_hash):
+                continue
+            resolved = self.seloger_resolver.resolve(block, storage=self.storage)
+            if resolved is None:
+                attempts, abandoned = self.storage.record_resolution_failure(
+                    block.tracking_hash, mail.message_id, max_attempts=3
+                )
+                if abandoned:
+                    report.listings_abandoned += 1
+                    logger.warning(
+                        "Lien SeLoger abandonné après %d essais (hash=%s) : %s",
+                        attempts,
+                        block.tracking_hash,
+                        block.title,
+                    )
+                    self.storage.save_raw_listing(
+                        Listing(
+                            site="seloger",
+                            site_id=f"unresolved-{block.tracking_hash}",
+                            url="",
+                            title=block.title,
+                            price=block.price,
+                            surface=block.surface,
+                            rooms=block.rooms,
+                            zipcode=block.zipcode,
+                        ),
+                        status="abandoned_unresolved",
+                        reason="resolution_lien_echouee_3_essais",
+                    )
+                else:
+                    has_pending = True
+                    logger.info(
+                        "Lien SeLoger non résolu (essai %d/3, hash=%s) — sera retenté au cycle suivant.",
+                        attempts,
+                        block.tracking_hash,
+                    )
+                continue
+
+            clean_url, site_id = resolved
+            resolved_listings.append(block_to_listing(block, clean_url, site_id, published_at=mail.date))
+
+        all_delivered = True
+        if resolved_listings:
+            before_errors = report.errors
+            done_ids = set(self.process_structured_listings(resolved_listings, report, cards_budget=cards_budget))
+            expected_ids = {f"seloger:{it.site_id}" for it in resolved_listings if it.site_id}
+            if report.errors > before_errors or not expected_ids.issubset(done_ids):
+                all_delivered = False
+
+        return (not has_pending and all_delivered), len(parsed.blocks)
 
     def process_structured_listings(
         self,

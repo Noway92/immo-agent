@@ -1,13 +1,29 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
+import time
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+from urllib.parse import urlparse, urlunparse
 
-from ..models import RawEmail
-from .gmail_imap import sender_matches_domains
+import httpx
+
+from ..models import Listing, RawEmail, SourceBatch, SourceEvent
+from .gmail_imap import GmailIMAPSource, sender_matches_domains
+
+if TYPE_CHECKING:
+    from ..config import AppConfig
+    from ..storage import Storage
+
+logger = logging.getLogger(__name__)
 
 _SELOGER_DOMAINS = ["seloger.com", "logic-immo.com"]
+_ALLOWED_TRACKER_HOSTS = {"click.by.seloger.com"}
+_ALLOWED_DEST_HOSTS = {"www.seloger.com", "seloger.com"}
+_SELOGER_AD_PATH_RE = re.compile(r"^/annonce/location/.+/([A-Za-z0-9]+)/?$", re.IGNORECASE)
+_FORBIDDEN_DEST_FRAGMENTS = ("/mes-alertes", "desinscription", "désinscription", "unsubscribe")
 _TRACKING_URL_RE = re.compile(r"^https://click\.by\.seloger\.com/\S+$", re.IGNORECASE)
 _PRICE_LINE_RE = re.compile(
     r"(\d[\d\s\u202f\xa0]{2,6})\s*€\s*/\s*mois(?:\s+(.*))?$",
@@ -200,3 +216,179 @@ def parse_seloger_email(
         blocks=blocks,
         parse_failed=(len(blocks) == 0),
     )
+
+
+def validate_seloger_destination(location: str) -> tuple[str, str] | None:
+    """Valide un en-tête Location SeLoger et retourne `(clean_url, site_id)` ou `None`."""
+    if not location:
+        return None
+    parsed = urlparse(location.strip())
+    if parsed.scheme.lower() != "https" or parsed.netloc.lower() not in _ALLOWED_DEST_HOSTS:
+        return None
+    path_low = parsed.path.lower()
+    if any(frag in path_low for frag in _FORBIDDEN_DEST_FRAGMENTS):
+        return None
+    m = _SELOGER_AD_PATH_RE.match(parsed.path)
+    if not m:
+        return None
+    site_id = m.group(1)
+    clean_url = urlunparse(("https", "www.seloger.com", parsed.path.rstrip("/"), "", "", ""))
+    return clean_url, site_id
+
+
+class SeLogerResolver:
+    """Résout uniquement les liens d'annonce SeLoger (GET sans suivre la redirection, jamais loggué en clair)."""
+
+    def __init__(
+        self,
+        *,
+        max_resolutions: int = 30,
+        delay_seconds: float = 0.25,
+        timeout_seconds: float = 5.0,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        self.max_resolutions = max(1, max_resolutions)
+        self.delay_seconds = max(0.0, delay_seconds)
+        self.timeout_seconds = timeout_seconds
+        self._injected_client = http_client
+        self._mem_cache: dict[str, tuple[str, str]] = {}
+        self.resolutions_done: int = 0
+        self.forbidden_url_hits: int = 0
+
+    def reset_cycle_counters(self) -> None:
+        self.resolutions_done = 0
+        self.forbidden_url_hits = 0
+
+    def resolve(self, block: SeLogerBlock, storage: Storage | None = None) -> tuple[str, str] | None:
+        """Retourne `(clean_url, site_id)` pour un bloc d'annonce, ou `None` en cas d'échec/rejet."""
+        h = block.tracking_hash
+        if h in self._mem_cache:
+            return self._mem_cache[h]
+
+        if storage is not None:
+            cached = storage.get_resolved_tracker(h)
+            if cached:
+                self._mem_cache[h] = cached
+                return cached
+
+        parsed_src = urlparse(block.tracking_url)
+        if parsed_src.scheme.lower() != "https" or parsed_src.netloc.lower() not in _ALLOWED_TRACKER_HOSTS:
+            logger.warning("Tracker SeLoger ignoré (hôte non autorisé, hash=%s).", h)
+            return None
+
+        if self.resolutions_done >= self.max_resolutions:
+            logger.warning("Plafond de %d résolutions SeLoger/cycle atteint (hash=%s).", self.max_resolutions, h)
+            return None
+
+        if self.resolutions_done > 0 and self.delay_seconds > 0:
+            time.sleep(self.delay_seconds)
+
+        self.resolutions_done += 1
+        try:
+            if self._injected_client is not None:
+                resp = self._injected_client.get(block.tracking_url, follow_redirects=False)
+            else:
+                with httpx.Client(follow_redirects=False, timeout=self.timeout_seconds) as client:
+                    resp = client.get(block.tracking_url)
+        except Exception as exc:
+            logger.warning("Échec réseau résolution SeLoger (hash=%s) : %s", h, type(exc).__name__)
+            return None
+
+        location = resp.headers.get("location", "")
+        if any(frag in location.lower() for frag in _FORBIDDEN_DEST_FRAGMENTS):
+            self.forbidden_url_hits += 1
+            logger.warning("Destination SeLoger interdite rejetée (hash=%s).", h)
+            return None
+
+        validated = validate_seloger_destination(location)
+        if not validated:
+            logger.warning(
+                "Destination SeLoger non retenue (hash=%s, HTTP %s).",
+                h,
+                resp.status_code,
+            )
+            return None
+
+        clean_url, site_id = validated
+        self._mem_cache[h] = (clean_url, site_id)
+        if storage is not None:
+            storage.save_resolved_tracker(h, clean_url, site_id)
+        return clean_url, site_id
+
+
+def block_to_listing(block: SeLogerBlock, resolved_url: str, site_id: str, published_at: str = "") -> Listing:
+    desc_parts = [block.snippet]
+    if block.different_location:
+        desc_parts.append("Note SeLoger : Localisation différente de l'alerte.")
+    return Listing(
+        site="seloger",
+        site_id=site_id,
+        url=resolved_url,
+        title=block.title,
+        description="\n".join(desc_parts).strip(),
+        price=block.price,
+        surface=block.surface,
+        rooms=block.rooms,
+        bedrooms=block.bedrooms,
+        zipcode=block.zipcode,
+        city=block.city,
+        neighborhood=block.neighborhood,
+        published_at=published_at or None,
+    )
+
+
+class SeLogerMailAdapter:
+    """Adaptateur `test-source seloger` : lit les alertes SeLoger Gmail, parse et résout sans écrire en base."""
+
+    name = "seloger"
+
+    def __init__(self, cfg: AppConfig, http_client: httpx.Client | None = None) -> None:
+        self.cfg = cfg
+        self.gmail = GmailIMAPSource(cfg.gmail, cfg.secrets)
+        self.resolver = SeLogerResolver(
+            max_resolutions=cfg.gmail.seloger_max_resolutions_per_run,
+            delay_seconds=cfg.gmail.seloger_resolve_delay_seconds,
+            http_client=http_client,
+        )
+
+    def fetch(self, storage: Storage, *, include_seen: bool = False) -> SourceBatch:
+        already_seen = None if include_seen else storage.is_email_seen
+        lookback = storage.gmail_lookback_days(self.cfg.gmail.lookback_days)
+        emails = self.gmail.fetch_recent_emails(already_seen_check=already_seen, lookback_days=lookback)
+        self.resolver.reset_cycle_counters()
+
+        listings: list[Listing] = []
+        events: list[SourceEvent] = []
+        seen_ids: set[str] = set()
+        for mail in emails:
+            if not is_seloger_sender(mail.sender):
+                continue
+            parsed = parse_seloger_email(mail, self.cfg.gmail.seloger_ignore_subject_patterns)
+            if parsed.is_newsletter:
+                continue
+            if parsed.parse_failed:
+                events.append(SourceEvent(source="seloger", kind="parse_failed", message=mail.subject))
+                continue
+            for block in parsed.blocks:
+                # En mode test-source, cache en mémoire uniquement (pas d'écriture DB)
+                resolved = self.resolver.resolve(block, storage=None)
+                if not resolved:
+                    continue
+                clean_url, site_id = resolved
+                if site_id in seen_ids:
+                    continue
+                seen_ids.add(site_id)
+                listings.append(block_to_listing(block, clean_url, site_id, published_at=mail.date))
+
+        events.append(
+            SourceEvent(
+                source="seloger",
+                kind="ok",
+                items_count=len(listings),
+                counters={
+                    "seloger_resolutions": self.resolver.resolutions_done,
+                    "seloger_forbidden_urls": self.resolver.forbidden_url_hits,
+                },
+            )
+        )
+        return SourceBatch(listings=listings, events=events)

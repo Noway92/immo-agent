@@ -29,3 +29,12 @@ def get_source_adapter(name: str, cfg: AppConfig) -> SourceAdapter:
 
 def list_registered_sources() -> list[str]:
     return sorted(SOURCE_REGISTRY.keys())
+
+
+def _register_builtin_sources() -> None:
+    from .seloger_mail import SeLogerMailAdapter
+
+    register_source("seloger", lambda cfg: SeLogerMailAdapter(cfg))
+
+
+_register_builtin_sources()
