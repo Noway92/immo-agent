@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import argparse
+import logging
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from .analyzer import ListingAnalyzer
+from .commute import CommuteCalculator
+from .config import load_config
+from .discord import DiscordNotifier
+from .models import AnalyzedListing, RawListing
+from .pipeline import AgentPipeline
+from .sources.gmail_imap import GmailIMAPSource
+from .storage import Storage
+
+
+def _setup_logging(verbose: bool) -> None:
+    level = logging.DEBUG if verbose else logging.INFO
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    root = Path(args.config).resolve().parent
+    example_cfg = root / "config.example.toml"
+    target_cfg = Path(args.config).resolve()
+    example_env = root / ".env.example"
+    target_env = root / ".env"
+
+    if not target_cfg.exists() and example_cfg.exists():
+        shutil.copyfile(example_cfg, target_cfg)
+        print(f"Créé : {target_cfg}")
+    else:
+        print(f"Déjà présent : {target_cfg}")
+
+    if not target_env.exists() and example_env.exists():
+        shutil.copyfile(example_env, target_env)
+        print(f"Créé : {target_env}")
+    else:
+        print(f"Déjà présent : {target_env}")
+
+    print("\nProchaines étapes :")
+    print("1. Renseigne .env (Discord + Gmail App Password)")
+    print("2. Adapte tes critères dans config.toml")
+    print("3. Teste avec :")
+    print("   uv run immo-agent test-discord")
+    print("   uv run immo-agent test-gmail")
+    print("   uv run immo-agent test-ai")
+    print("4. Lance la veille dans un pane Herdr : uv run immo-agent watch")
+    return 0
+
+
+def cmd_test_discord(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    notifier = DiscordNotifier(cfg)
+    sample = AnalyzedListing(
+        source="gensdeconfiance",
+        title="Test de connexion — T3 lumineux 2 chambres (Paris 11e)",
+        url="https://gensdeconfiance.com/",
+        price=2050,
+        surface=58.0,
+        rooms=3,
+        bedrooms=2,
+        zipcode="75011",
+        neighborhood="Parmentier / Oberkampf",
+        two_real_bedrooms="oui",
+        colocation_ok="oui",
+        score=9,
+        summary="Ceci est un message de test d'immo-paris-agent. Votre salon Discord est bien connecté !",
+        pros=["2 vraies chambres indépendantes", "Dans le budget (2 050 € CC)", "Métro ligne 3 à 2 min"],
+        red_flags=["Annonce fictive de test"],
+        draft_message=(
+            "Bonjour,\n"
+            "Votre appartement rue Oberkampf nous plaît beaucoup ! Nous sommes deux amis "
+            "en recherche d'un 2 chambres longue durée avec un dossier complet prêt sur DossierFacile.\n"
+            "Serait-il possible de convenir d'une visite ?\nBien cordialement"
+        ),
+    )
+    target = notifier.send_listing(sample, force_primary=True)
+    print(f"Message de test envoyé avec succès sur Discord ({target}) !")
+    return 0
+
+
+def cmd_test_gmail(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    source = GmailIMAPSource(cfg.gmail, cfg.secrets)
+    emails = source.fetch_recent_emails()
+    print(f"Connexion Gmail IMAP OK ! {len(emails)} e-mail(s) récent(s) correspondant aux domaines configurés :")
+    for m in emails[:10]:
+        print(f"  - [{m.source}] {m.subject} ({len(m.candidate_urls)} lien(s))")
+    return 0
+
+
+def cmd_test_ai(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    analyzer = ListingAnalyzer(cfg)
+    sample = RawListing(
+        source="seloger",
+        url="https://www.seloger.com/annonces/locations/appartement/paris-11eme-75/test.htm",
+        title="Appartement 3 pièces 56 m² Paris 11e — Idéal colocation",
+        description=(
+            "Quartier Parmentier, au 3e étage avec ascenseur, appartement meublé de 56 m² comprenant "
+            "un séjour lumineux, une cuisine équipée et 2 vraies chambres indépendantes de 11 et 12 m². "
+            "Bail meublé 1 an renouvelable. Colocation acceptée (2 colocataires). DPE D. "
+            "Loyer : 2 100 € charges comprises."
+        ),
+        price=2100,
+        surface=56.0,
+        rooms=3,
+        bedrooms=2,
+        zipcode="75011",
+        city="Paris 11e",
+        furnished=True,
+    )
+    print(f"Test du backend IA '{cfg.ai.backend}' (modèle : {cfg.ai.model})...")
+    result = analyzer.analyze_listing(sample)
+    print(f"OK ! Score : {result.score}/10 | 2 chambres : {result.two_real_bedrooms} | Coloc : {result.colocation_ok}")
+    print(f"Résumé : {result.summary}")
+    print(f"Points forts : {result.pros}")
+    print(f"Vigilance : {result.red_flags}")
+    print(f"\nBrouillon généré :\n{result.draft_message}")
+    return 0
+
+
+def cmd_once(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    pipeline = AgentPipeline(cfg)
+    report = pipeline.run_once()
+    print(
+        f"Cycle terminé — e-mails: {report.emails_fetched}, direct: {report.direct_listings_fetched}, "
+        f"analysées: {report.listings_analyzed}, nouvelles: {report.listings_new}, "
+        f"envoyées Discord: {report.discord_sent}, erreurs: {report.errors}"
+    )
+    return 0 if report.errors == 0 else 1
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    pipeline = AgentPipeline(cfg)
+    interval = max(30, cfg.polling.interval_seconds)
+    logging.info(
+        "Démarrage de la veille immo-paris-agent (intervalle: %ds, backend IA: %s / %s). Ctrl+C pour arrêter.",
+        interval,
+        cfg.ai.backend,
+        cfg.ai.model,
+    )
+    try:
+        while True:
+            report = pipeline.run_once()
+            logging.info(
+                "Cycle OK — mails: %d | nouvelles: %d | Discord: %d | erreurs: %d",
+                report.emails_fetched,
+                report.listings_new,
+                report.discord_sent,
+                report.errors,
+            )
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        logging.info("Arrêt propre demandé (Ctrl+C).")
+        return 0
+
+
+def cmd_test_commute(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    calc = CommuteCalculator(cfg)
+    provider = calc.active_provider()
+    if not provider:
+        print(
+            "Aucun provider de trajet actif. Renseigne GOOGLE_MAPS_API_KEY (Google Routes API) "
+            "ou IDFM_API_KEY (PRIM Île-de-France Mobilités, gratuit sans CB) dans .env."
+        )
+        return 1
+    origin = args.origin
+    print(f"Calcul des trajets depuis '{origin}' via '{provider}' (départ {cfg.commute.departure_hour:02d}h{cfg.commute.departure_minute:02d})...")
+    commutes = calc.compute_for_origin(origin)
+    if not commutes:
+        print("Aucun itinéraire trouvé.")
+        return 1
+    for c in commutes:
+        status = "OK" if c.within_limit else f"> {cfg.commute.max_minutes} min"
+        via = f" ({' -> '.join(c.lines)})" if c.lines else ""
+        print(f"  - {c.destination_name} : {c.duration_minutes} min{via} [{status}]")
+    return 0
+
+
+def cmd_stats(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    storage = Storage(cfg.db_path)
+    stats = storage.get_stats()
+    print("Statistiques locales (SQLite) :")
+    for k, v in stats.items():
+        print(f"  - {k}: {v}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="immo-agent",
+        description="Agent IA de veille immobilière à Paris (SeLoger, Jinka, Gens de Confiance, Leboncoin) -> Discord.",
+    )
+    parser.add_argument("-c", "--config", default="config.toml", help="Chemin vers config.toml (défaut: config.toml)")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Active les logs détaillés")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("init", help="Crée config.toml et .env depuis les exemples")
+    sub.add_parser("watch", help="Lance la surveillance en continu (idéal dans un pane Herdr)")
+    sub.add_parser("once", help="Exécute un seul cycle puis s'arrête")
+    sub.add_parser("test-discord", help="Envoie une fausse annonce de test sur Discord")
+    sub.add_parser("test-gmail", help="Vérifie la connexion IMAP Gmail et liste les alertes récentes")
+    sub.add_parser("test-ai", help="Teste l'analyse IA sur une annonce T3 fictive")
+    commute_p = sub.add_parser("test-commute", help="Teste le calcul de temps de trajet (Google Routes ou IDFM)")
+    commute_p.add_argument(
+        "--origin",
+        default="Pernety, 75014 Paris, France",
+        help="Adresse ou quartier de départ pour le test",
+    )
+    sub.add_parser("stats", help="Affiche les statistiques de la base SQLite")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    _setup_logging(args.verbose)
+
+    handlers = {
+        "init": cmd_init,
+        "watch": cmd_watch,
+        "once": cmd_once,
+        "test-discord": cmd_test_discord,
+        "test-gmail": cmd_test_gmail,
+        "test-ai": cmd_test_ai,
+        "test-commute": cmd_test_commute,
+        "stats": cmd_stats,
+    }
+    try:
+        return handlers[args.command](args)
+    except Exception as exc:
+        logging.error("%s", exc)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

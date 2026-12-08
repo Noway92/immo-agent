@@ -1,0 +1,32 @@
+[project]
+name = "immo-paris-agent"
+version = "0.1.0"
+description = "Agent IA local de veille immobilière à Paris (SeLoger, Jinka, Gens de Confiance, Leboncoin) avec filtrage IA et notifications Discord."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "beautifulsoup4>=4.12.3",
+    "httpx>=0.28.0",
+    "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+leboncoin = [
+    "lbc>=1.1.2",
+]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[project.scripts]
+immo-agent = "immo_paris_agent.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/immo_paris_agent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,104 @@
+# Configuration de votre recherche d'appartement à deux à Paris
+# Copiez ce fichier en config.toml (ou lancez `uv run immo-agent init`) puis adaptez vos critères.
+
+[search]
+city = "Paris"
+# Arrondissements ou communes visées (utilisé par l'IA pour noter la pertinence)
+target_areas = ["75011", "75010", "75012", "75015", "75017", "75018", "75019", "75020"]
+budget_min = 1500              # Loyer min charges comprises (€/mois)
+budget_max = 2500              # Loyer max charges comprises (€/mois) pour les deux
+surface_min = 0                # Surface min (m², 0 = pas de minimum)
+min_bedrooms = 2               # 2 vraies chambres séparées
+furnished = "indifferent"      # "meuble", "vide", ou "indifferent"
+long_term_only = true          # Écarte les baux mobilité / saisonniers / étudiants 9 mois
+colocation_required = true     # Vérifie que la colocation n'est pas refusée
+extra_preferences = """
+- 2 vraies chambres indépendantes (pas de chambres en enfilade, pas de faux T3 avec double séjour sans porte)
+- Proche d'un métro pratique
+- DPE idéalement entre A et E (signaler si F ou G)
+"""
+
+[commute]
+enabled = true
+# "auto" utilise GOOGLE_MAPS_API_KEY si présent, sinon IDFM_API_KEY (gratuit sans CB sur prim.iledefrance-mobilites.fr)
+provider = "auto"
+max_minutes = 60
+departure_hour = 10
+departure_minute = 0
+reject_over_max = false
+
+[[commute.destinations]]
+name = "Destination 1"
+address = "Jardin du Luxembourg, 75006 Paris"
+lat = 48.8462
+lon = 2.3372
+
+[[commute.destinations]]
+name = "Destination 2"
+address = "13-15 Avenue du Maréchal Juin, 92360 Meudon-la-Forêt"
+lat = 48.7878
+lon = 2.2171
+
+[applicants]
+# Utilisé par l'IA pour rédiger un message de candidature personnalisé prêt à copier-coller
+names = "Prénom 1 et Prénom 2"
+situation = "Deux amis jeunes actifs / étudiants en recherche d'un T3 (2 chambres) longue durée"
+combined_income = "Ex: 5 500 € net/mois à deux (ou garants solides + DossierFacile)"
+guarantors = "Garants familiaux / Garantie Visale"
+move_in_date = "Dès que possible / flexible"
+dossier_facile_url = ""        # Optionnel : lien de votre DossierFacile commun
+
+[polling]
+interval_seconds = 120         # Fréquence de vérification en mode `watch` (2 min par défaut)
+database_path = "data/immo.db"
+
+[sources.gmail]
+enabled = true
+imap_host = "imap.gmail.com"
+imap_port = 993
+mailbox = "INBOX"              # Ou un label Gmail dédié, ex: "Immo"
+# Laisse à false si tu veux garder tes mails non lus dans Gmail (SQLite évite déjà les doublons !)
+mark_as_read = false
+max_emails_per_run = 20
+lookback_days = 2              # Au premier lancement, ne remonte pas plus loin que X jours
+allowed_domains = [
+    "seloger.com",
+    "gensdeconfiance.com",
+    "gensdeconfiance.fr",
+    "jinka.fr",
+    "loueragile.fr",
+    "leboncoin.fr",
+]
+
+[sources.jinka_api]
+# Optionnel : interroge directement ton compte Jinka en plus des emails
+enabled = false
+api_base_url = "https://api.jinka.fr/apiv2"
+
+[sources.leboncoin_api]
+# Optionnel : interroge l'API mobile Leboncoin directement (nécessite `uv sync --extra leboncoin`)
+enabled = false
+# Colle ici une ou plusieurs URLs de recherche copiées depuis leboncoin.fr (avec tes filtres exacts)
+search_urls = []
+min_interval_seconds = 600     # >= 10 min recommandé pour éviter les blocages DataDome
+
+[ai]
+# Backends supportés :
+# - "opencode" : utilise `opencode run --archived` avec ton abo GitHub Copilot (0 clé API en plus !)
+# - "gemini"   : Google AI Studio (tier gratuit jusqu'à 500 req/jour sur flash-lite)
+# - "openai"   : OpenAI ou toute API compatible (Mistral, Ollama local, etc.)
+# - "none"     : pas d'IA, transfert brut des annonces vers Discord
+backend = "opencode"
+model = "github-copilot/gpt-6-luna"
+# Utilisé uniquement si backend = "openai" (ex: "http://localhost:11434/v1" pour Ollama)
+openai_base_url = "https://api.openai.com/v1"
+timeout_seconds = 90
+
+[discord]
+# Score IA minimum (0 à 10) pour poster dans le salon principal (DISCORD_WEBHOOK_URL)
+min_score_primary = 6
+# Si DISCORD_SECONDARY_WEBHOOK_URL est renseigné, les annonces entre min_score_secondary et min_score_primary - 1 y sont envoyées
+min_score_secondary = 3
+# Mention optionnelle sur les pépites (score >= 8), ex: "@everyone" ou "<@ID_UTILISATEUR>"
+ping_on_top_score = ""
+top_score_threshold = 8

@@ -1,0 +1,535 @@
+from __future__ import annotations
+
+import json
+import logging
+import re
+import subprocess
+import uuid
+from typing import Any
+
+import httpx
+
+from .config import AppConfig
+from .models import AnalyzedListing, RawEmail, RawListing
+
+logger = logging.getLogger(__name__)
+
+_PRICE_RE = re.compile(r"(\d[\d\s\u202f]{2,5})\s*€")
+_SURFACE_RE = re.compile(r"(\d{2,3}(?:[.,]\d)?)\s*m[²2]", re.IGNORECASE)
+_ZIP_RE = re.compile(r"\b(75\d{3}|92\d{3}|93\d{3}|94\d{3})\b")
+
+
+def _build_criteria_block(cfg: AppConfig) -> str:
+    s = cfg.search
+    a = cfg.applicants
+    areas = ", ".join(s.target_areas) if s.target_areas else s.city
+    surface_line = f"{s.surface_min} m²" if s.surface_min > 0 else "aucune surface minimum (tant qu'il y a 2 vraies chambres)"
+    commute_block = ""
+    if cfg.commute.destinations:
+        dest_lines = "\n".join(f"  * {d.name} ({d.address})" for d in cfg.commute.destinations)
+        commute_block = (
+            f"- Trajets en transports en commun (max {cfg.commute.max_minutes} min chacun) :\n"
+            f"{dest_lines}\n"
+        )
+    return (
+        f"CRITÈRES DE RECHERCHE :\n"
+        f"- Zone principale : {s.city}\n"
+        f"- Secteurs visés : {areas}\n"
+        f"- Budget (CC, pour les 2) : entre {s.budget_min} € et {s.budget_max} €/mois\n"
+        f"- Surface minimum : {surface_line}\n"
+        f"- Chambres minimum : {s.min_bedrooms} vraies chambres indépendantes (T3 minimum)\n"
+        f"- Meublé : {s.furnished}\n"
+        f"- Longue durée uniquement : {'oui' if s.long_term_only else 'non'}\n"
+        f"- Colocation à deux requise : {'oui' if s.colocation_required else 'non'}\n"
+        f"{commute_block}"
+        f"- Préférences supplémentaires :\n{s.extra_preferences.strip() or '(aucune)'}\n\n"
+        f"PROFIL DES CANDIDATS (pour le message de candidature) :\n"
+        f"- Prénoms : {a.names}\n"
+        f"- Situation : {a.situation}\n"
+        f"- Revenus : {a.combined_income}\n"
+        f"- Garants : {a.guarantors}\n"
+        f"- Date d'entrée : {a.move_in_date}\n"
+        f"- Lien DossierFacile : {a.dossier_facile_url or '(non fourni)'}\n"
+    )
+
+
+def _build_email_prompt(cfg: AppConfig, mail: RawEmail) -> str:
+    urls_text = "\n".join(f"- {u}" for u in mail.candidate_urls) or "(aucune URL extraite)"
+    tone_note = (
+        "Ton chaleureux, humain, poli et personnalisé (très important sur Gens de Confiance : "
+        "évite tout style robotique ou copié-collé)."
+        if mail.source == "gensdeconfiance"
+        else "Ton clair, concis, sérieux et rassurant pour une agence ou un propriétaire parisien."
+    )
+    return (
+        "Tu es un assistant expert de la recherche locative à Paris.\n"
+        "Analyse cet e-mail d'alerte immobilière et extrais TOUTES les annonces de logement qu'il contient.\n"
+        "Si l'e-mail n'est PAS une annonce de logement (ex: newsletter promo, confirmation de compte, "
+        "message marketing sans bien concret), renvoie {\"listings\": []}.\n\n"
+        f"{_build_criteria_block(cfg)}\n"
+        "CONSIGNES D'ANALYSE :\n"
+        "- Vérifie attentivement s'il y a 2 VRAIES chambres indépendantes (méfie-toi des 'doubles séjours' "
+        "sans porte, chambres en enfilade, studios, T2, ou colocations d'une seule chambre dans un appart existant).\n"
+        "- Vérifie si la colocation est acceptée ou refusée, et si c'est un bail longue durée (écarte/pénalise "
+        "les baux mobilité, saisonniers ou étudiants 9 mois si longue durée requise).\n"
+        "- Donne un score entier de 0 à 10 (8-10 = pépite qui coche tout, 6-7 = bon candidat à visiter, "
+        "4-5 = limite / infos manquantes à vérifier, 0-3 = hors critères, trop cher, 1 seule chambre ou arnaque).\n"
+        f"- Rédige un `draft_message` court (4 à 6 lignes) en français prêt à envoyer pour cette annonce précise. {tone_note}\n"
+        "- Choisis la meilleure URL d'annonce parmi les URLs candidates fournies (ne l'invente jamais).\n\n"
+        "RÉPONDS UNIQUEMENT avec un objet JSON valide respectant EXACTEMENT ce schéma (sans texte autour) :\n"
+        "{\n"
+        '  "listings": [\n'
+        "    {\n"
+        '      "title": "string",\n'
+        '      "url": "string",\n'
+        '      "price": 2100,\n'
+        '      "surface": 58.0,\n'
+        '      "rooms": 3,\n'
+        '      "bedrooms": 2,\n'
+        '      "zipcode": "75011",\n'
+        '      "neighborhood": "Oberkampf / Parmentier",\n'
+        '      "two_real_bedrooms": "oui | non | a_verifier | inconnu",\n'
+        '      "colocation_ok": "oui | non | a_verifier | inconnu",\n'
+        '      "score": 8,\n'
+        '      "summary": "Résumé concis en 1-2 phrases.",\n'
+        '      "pros": ["point fort 1", "point fort 2"],\n'
+        '      "red_flags": ["point de vigilance éventuel"],\n'
+        '      "draft_message": "Bonjour, ..."\n'
+        "    }\n"
+        "  ]\n"
+        "}\n\n"
+        f"--- E-MAIL D'ALERTE ({mail.source}) ---\n"
+        f"Expéditeur : {mail.sender}\n"
+        f"Objet : {mail.subject}\n"
+        f"Date : {mail.date}\n\n"
+        f"URLs candidates :\n{urls_text}\n\n"
+        f"Contenu :\n{mail.text_body}\n"
+    )
+
+
+def _build_listing_prompt(cfg: AppConfig, listing: RawListing) -> str:
+    return (
+        "Tu es un assistant expert de la recherche locative à Paris.\n"
+        "Analyse cette annonce de location par rapport aux critères ci-dessous.\n\n"
+        f"{_build_criteria_block(cfg)}\n"
+        "RÉPONDS UNIQUEMENT avec un objet JSON valide respectant EXACTEMENT ce schéma (sans texte autour) :\n"
+        "{\n"
+        '  "listings": [\n'
+        "    {\n"
+        '      "title": "string",\n'
+        '      "url": "string",\n'
+        '      "price": 2100,\n'
+        '      "surface": 58.0,\n'
+        '      "rooms": 3,\n'
+        '      "bedrooms": 2,\n'
+        '      "zipcode": "75011",\n'
+        '      "neighborhood": "string ou null",\n'
+        '      "two_real_bedrooms": "oui | non | a_verifier | inconnu",\n'
+        '      "colocation_ok": "oui | non | a_verifier | inconnu",\n'
+        '      "score": 8,\n'
+        '      "summary": "Résumé concis en 1-2 phrases.",\n'
+        '      "pros": ["point fort 1"],\n'
+        '      "red_flags": ["point de vigilance"],\n'
+        '      "draft_message": "Bonjour, ..."\n'
+        "    }\n"
+        "  ]\n"
+        "}\n\n"
+        f"--- ANNONCE ({listing.source}) ---\n"
+        f"Titre : {listing.title}\n"
+        f"URL : {listing.url}\n"
+        f"Loyer : {listing.price} €\n"
+        f"Surface : {listing.surface} m²\n"
+        f"Pièces : {listing.rooms} | Chambres : {listing.bedrooms}\n"
+        f"Ville / CP : {listing.city} {listing.zipcode}\n"
+        f"Meublé : {listing.furnished}\n"
+        f"Description :\n{listing.description[:6000]}\n"
+    )
+
+
+def extract_json_object(raw_text: str) -> dict[str, Any]:
+    """Extrait un objet JSON même si le LLM ajoute des balises Markdown ou du texte autour."""
+    text = raw_text.strip()
+    if not text:
+        raise ValueError("Réponse LLM vide.")
+
+    # Retire d'éventuelles fences ```json ... ```
+    fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
+    if fence_match:
+        text = fence_match.group(1).strip()
+
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    # Recherche du premier objet JSON équilibré
+    start = text.find("{")
+    if start == -1:
+        raise ValueError(f"Aucun objet JSON trouvé dans la réponse : {text[:200]}")
+    depth = 0
+    in_string = False
+    escape = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if escape:
+            escape = False
+            continue
+        if ch == "\\" and in_string:
+            escape = True
+            continue
+        if ch == '"':
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                candidate = text[start : idx + 1]
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict):
+                    return parsed
+                break
+    raise ValueError(f"Impossible de parser le JSON dans la réponse : {text[:200]}")
+
+
+def extract_text_from_opencode_json(stdout: str) -> str:
+    """Extrait le texte assistant depuis le flux JSONL de `opencode run --format json`."""
+    chunks: list[str] = []
+    parsed_any_event = False
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        parsed_any_event = True
+        part = event.get("part")
+        if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+            chunks.append(part["text"])
+        elif event.get("type") == "text" and isinstance(event.get("text"), str):
+            chunks.append(event["text"])
+    if chunks:
+        return "".join(chunks).strip()
+    if not parsed_any_event:
+        return stdout.strip()
+    return stdout.strip()
+
+
+def _clean_number_str(val: Any) -> str:
+    return (
+        str(val)
+        .replace("\u202f", "")
+        .replace("\xa0", "")
+        .replace(" ", "")
+        .replace("€", "")
+        .replace(",", ".")
+        .strip()
+    )
+
+
+def _coerce_int(val: Any) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return int(float(_clean_number_str(val)))
+    except (ValueError, TypeError):
+        return None
+
+
+def _coerce_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return float(_clean_number_str(val))
+    except (ValueError, TypeError):
+        return None
+
+
+def _coerce_str_list(val: Any) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    return [str(x).strip() for x in val if str(x).strip()][:5]
+
+
+def _normalize_flag(val: Any) -> str:
+    v = str(val or "inconnu").strip().lower()
+    if v in {"oui", "yes", "true"}:
+        return "oui"
+    if v in {"non", "no", "false"}:
+        return "non"
+    if "verif" in v or "vérif" in v or v == "maybe":
+        return "a_verifier"
+    return "inconnu"
+
+
+def _parse_analyzed_listings(
+    payload: dict[str, Any],
+    default_source: str,
+    fallback_url: str = "",
+) -> list[AnalyzedListing]:
+    items = payload.get("listings")
+    if not isinstance(items, list):
+        return []
+    results: list[AnalyzedListing] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        url = str(item.get("url") or fallback_url or "").strip()
+        if not title and not url:
+            continue
+        score = _coerce_int(item.get("score"))
+        score = max(0, min(10, score if score is not None else 5))
+        results.append(
+            AnalyzedListing(
+                source=default_source,
+                title=title or f"Annonce {default_source}",
+                url=url,
+                price=_coerce_int(item.get("price")),
+                surface=_coerce_float(item.get("surface")),
+                rooms=_coerce_int(item.get("rooms")),
+                bedrooms=_coerce_int(item.get("bedrooms")),
+                zipcode=str(item.get("zipcode") or "").strip() or None,
+                neighborhood=str(item.get("neighborhood") or "").strip() or None,
+                two_real_bedrooms=_normalize_flag(item.get("two_real_bedrooms")),
+                colocation_ok=_normalize_flag(item.get("colocation_ok")),
+                score=score,
+                summary=str(item.get("summary") or "").strip(),
+                pros=_coerce_str_list(item.get("pros")),
+                red_flags=_coerce_str_list(item.get("red_flags")),
+                draft_message=str(item.get("draft_message") or "").strip(),
+            )
+        )
+    return results
+
+
+class ListingAnalyzer:
+    """Analyse et note les annonces via OpenCode (GitHub Copilot), Gemini, OpenAI ou heuristique."""
+
+    def __init__(self, cfg: AppConfig) -> None:
+        self.cfg = cfg
+
+    def analyze_email(self, mail: RawEmail) -> list[AnalyzedListing]:
+        if self.cfg.ai.backend == "none":
+            return self._heuristic_from_email(mail)
+        prompt = _build_email_prompt(self.cfg, mail)
+        try:
+            raw = self._call_llm(prompt)
+            data = extract_json_object(raw)
+            fallback_url = mail.candidate_urls[0] if mail.candidate_urls else ""
+            return _parse_analyzed_listings(data, default_source=mail.source, fallback_url=fallback_url)
+        except Exception as exc:
+            logger.error("Erreur d'analyse IA sur l'e-mail '%s' : %s — bascule heuristique.", mail.subject, exc)
+            return self._heuristic_from_email(mail)
+
+    def analyze_listing(self, listing: RawListing) -> AnalyzedListing:
+        if self.cfg.ai.backend == "none":
+            return self._heuristic_from_listing(listing)
+        prompt = _build_listing_prompt(self.cfg, listing)
+        try:
+            raw = self._call_llm(prompt)
+            data = extract_json_object(raw)
+            parsed = _parse_analyzed_listings(data, default_source=listing.source, fallback_url=listing.url)
+            if parsed:
+                result = parsed[0]
+                if not result.url:
+                    result.url = listing.url
+                return result
+        except Exception as exc:
+            logger.error("Erreur d'analyse IA sur l'annonce '%s' : %s — bascule heuristique.", listing.title, exc)
+        return self._heuristic_from_listing(listing)
+
+    def _call_llm(self, prompt: str) -> str:
+        backend = self.cfg.ai.backend.lower()
+        if backend == "opencode":
+            return self._call_opencode(prompt)
+        if backend == "gemini":
+            return self._call_gemini(prompt)
+        if backend == "openai":
+            return self._call_openai(prompt)
+        raise ValueError(f"Backend IA inconnu : {self.cfg.ai.backend}")
+
+    def _call_opencode(self, prompt: str) -> str:
+        tmp_dir = self.cfg.base_dir / "data" / "tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp_file = tmp_dir / f"prompt_{uuid.uuid4().hex[:10]}.txt"
+        tmp_file.write_text(prompt, encoding="utf-8")
+        try:
+            cmd = [
+                "opencode",
+                "run",
+                "--archived",
+                "--format",
+                "json",
+                "--model",
+                self.cfg.ai.model,
+                "--file",
+                str(tmp_file),
+                "Lis le fichier joint et réponds UNIQUEMENT avec le JSON demandé, sans utiliser d'outils ni de texte autour.",
+            ]
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=self.cfg.ai.timeout_seconds,
+                check=False,
+            )
+            if proc.returncode != 0:
+                stderr = (proc.stderr or "").strip()
+                raise RuntimeError(f"opencode run a échoué (code {proc.returncode}) : {stderr[:300]}")
+            return extract_text_from_opencode_json(proc.stdout)
+        finally:
+            try:
+                tmp_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _call_gemini(self, prompt: str) -> str:
+        api_key = self.cfg.secrets.gemini_api_key
+        if not api_key:
+            raise ValueError("GEMINI_API_KEY manquant dans .env pour backend='gemini'.")
+        model = self.cfg.ai.model
+        if "/" in model:
+            model = model.split("/", 1)[1]
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        body = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+        }
+        with httpx.Client(timeout=float(self.cfg.ai.timeout_seconds)) as client:
+            resp = client.post(url, params={"key": api_key}, json=body)
+            resp.raise_for_status()
+            data = resp.json()
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise ValueError("Réponse Gemini sans candidat (bloqué ou vide).")
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        text = parts[0].get("text") if parts else None
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Réponse Gemini sans contenu texte.")
+        return text
+
+    def _call_openai(self, prompt: str) -> str:
+        base_url = self.cfg.ai.openai_base_url.rstrip("/")
+        headers = {"Content-Type": "application/json"}
+        if self.cfg.secrets.openai_api_key:
+            headers["Authorization"] = f"Bearer {self.cfg.secrets.openai_api_key}"
+        model = self.cfg.ai.model
+        if "/" in model and "openai" in base_url:
+            model = model.split("/", 1)[1]
+        body = {
+            "model": model,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": "Tu réponds uniquement en JSON valide."},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        with httpx.Client(headers=headers, timeout=float(self.cfg.ai.timeout_seconds)) as client:
+            resp = client.post(f"{base_url}/chat/completions", json=body)
+            resp.raise_for_status()
+            data = resp.json()
+        choices = data.get("choices") or []
+        if not choices:
+            raise ValueError("Réponse OpenAI sans choix.")
+        content = (choices[0].get("message") or {}).get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Réponse OpenAI sans contenu texte.")
+        return content
+
+    def _heuristic_from_email(self, mail: RawEmail) -> list[AnalyzedListing]:
+        text = f"{mail.subject}\n{mail.text_body}"
+        price_m = _PRICE_RE.search(text)
+        surface_m = _SURFACE_RE.search(text)
+        zip_m = _ZIP_RE.search(text)
+
+        price = _coerce_int(price_m.group(1)) if price_m else None
+        surface = _coerce_float(surface_m.group(1)) if surface_m else None
+        zipcode = zip_m.group(1) if zip_m else None
+        url = mail.candidate_urls[0] if mail.candidate_urls else ""
+
+        score = self._heuristic_score(price, surface, zipcode, text)
+        return [
+            AnalyzedListing(
+                source=mail.source,
+                title=mail.subject or f"Alerte {mail.source}",
+                url=url,
+                price=price,
+                surface=surface,
+                zipcode=zipcode,
+                score=score,
+                summary="Extraction heuristique (sans IA). Vérifie l'annonce directement via le lien.",
+                draft_message=self._default_draft_message(mail.source),
+            )
+        ]
+
+    def _heuristic_from_listing(self, listing: RawListing) -> AnalyzedListing:
+        text = f"{listing.title}\n{listing.description}"
+        score = self._heuristic_score(listing.price, listing.surface, listing.zipcode, text)
+        return AnalyzedListing(
+            source=listing.source,
+            title=listing.title,
+            url=listing.url,
+            price=listing.price,
+            surface=listing.surface,
+            rooms=listing.rooms,
+            bedrooms=listing.bedrooms,
+            zipcode=listing.zipcode,
+            neighborhood=listing.city,
+            score=score,
+            summary="Extraction heuristique (sans IA).",
+            draft_message=self._default_draft_message(listing.source),
+        )
+
+    def _heuristic_score(
+        self, price: int | None, surface: float | None, zipcode: str | None, text: str
+    ) -> int:
+        score = 6
+        low = text.lower()
+        if price is not None:
+            if price > self.cfg.search.budget_max * 1.1:
+                score -= 3
+            elif price < self.cfg.search.budget_min * 0.8:
+                score -= 1
+            elif self.cfg.search.budget_min <= price <= self.cfg.search.budget_max:
+                score += 1
+        if surface is not None and self.cfg.search.surface_min > 0:
+            if surface < self.cfg.search.surface_min:
+                score -= 2
+            elif surface >= self.cfg.search.surface_min + 10:
+                score += 1
+        if zipcode and self.cfg.search.target_areas and zipcode in self.cfg.search.target_areas:
+            score += 1
+        if "colocation refus" in low or "pas de colocation" in low:
+            score -= 4
+        if "bail mobilité" in low or "bail mobilite" in low:
+            if self.cfg.search.long_term_only:
+                score -= 3
+        return max(0, min(10, score))
+
+    def _default_draft_message(self, source: str) -> str:
+        a = self.cfg.applicants
+        dossier = f"\nNotre DossierFacile complet : {a.dossier_facile_url}" if a.dossier_facile_url else ""
+        intro = (
+            "Bonjour,\nNous venons de voir votre annonce sur Gens de Confiance et elle correspond vraiment à ce que nous cherchons !"
+            if source == "gensdeconfiance"
+            else "Bonjour,\nVotre appartement correspond exactement à notre recherche d'un 2 chambres longue durée."
+        )
+        return (
+            f"{intro}\n"
+            f"Nous sommes {a.names} ({a.situation}).\n"
+            f"Revenus / garanties : {a.combined_income} ({a.guarantors}). Entrée souhaitée : {a.move_in_date}.{dossier}\n"
+            f"Serait-il possible d'organiser une visite prochainement ?\n"
+            f"Bien cordialement,\n{a.names}"
+        )

@@ -1,0 +1,21 @@
+# Secrets et config personnelle
+.env
+config.toml
+
+# Données runtime & SQLite
+data/
+*.db
+*.sqlite3
+
+# Artefacts de diagrammes locaux
+.archify/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+dist/
+build/
+*.egg-info/
