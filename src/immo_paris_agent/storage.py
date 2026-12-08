@@ -228,6 +228,25 @@ class Storage:
                     value INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (day, metric)
                 );
+
+                CREATE TABLE IF NOT EXISTS ai_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    backend TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    context TEXT NOT NULL,
+                    listings_count INTEGER NOT NULL,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                    cost_usd REAL NOT NULL DEFAULT 0.0,
+                    ai_credits REAL NOT NULL DEFAULT 0.0
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_ai_usage_created_at
+                    ON ai_usage(created_at);
                 """
             )
             if preserved_emails:
@@ -666,6 +685,140 @@ class Storage:
                 """
             ).fetchall()
         return {str(r["r"]): int(r["cnt"]) for r in rows}
+
+    # --- Suivi des coûts IA ---
+
+    def record_ai_usage(
+        self,
+        *,
+        backend: str,
+        model: str,
+        context: str,
+        listings_count: int,
+        input_tokens: int,
+        output_tokens: int,
+        reasoning_tokens: int,
+        cache_read_tokens: int,
+        cache_write_tokens: int,
+        cost_usd: float,
+        ai_credits: float,
+        now: datetime | None = None,
+    ) -> None:
+        ts = (now or datetime.now(timezone.utc)).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ai_usage (
+                    created_at, backend, model, context, listings_count,
+                    input_tokens, output_tokens, reasoning_tokens,
+                    cache_read_tokens, cache_write_tokens, cost_usd, ai_credits
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts,
+                    backend,
+                    model,
+                    context,
+                    int(listings_count),
+                    int(input_tokens),
+                    int(output_tokens),
+                    int(reasoning_tokens),
+                    int(cache_read_tokens),
+                    int(cache_write_tokens),
+                    float(cost_usd),
+                    float(ai_credits),
+                ),
+            )
+
+    def get_ai_cost_summary(
+        self, days: int | None = None, now: datetime | None = None
+    ) -> dict[str, Any]:
+        with self._connect() as conn:
+            if days is not None:
+                cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=days)).isoformat()
+                row = conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS calls,
+                        COALESCE(SUM(listings_count), 0) AS listings,
+                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                        COALESCE(SUM(output_tokens + reasoning_tokens), 0) AS output_tokens,
+                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                        COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                        COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+                        COALESCE(SUM(ai_credits), 0.0) AS ai_credits
+                    FROM ai_usage
+                    WHERE created_at >= ?
+                    """,
+                    (cutoff,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS calls,
+                        COALESCE(SUM(listings_count), 0) AS listings,
+                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                        COALESCE(SUM(output_tokens + reasoning_tokens), 0) AS output_tokens,
+                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                        COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                        COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+                        COALESCE(SUM(ai_credits), 0.0) AS ai_credits
+                    FROM ai_usage
+                    """
+                ).fetchone()
+        return {
+            "calls": int(row["calls"]),
+            "listings": int(row["listings"]),
+            "input_tokens": int(row["input_tokens"]),
+            "output_tokens": int(row["output_tokens"]),
+            "cache_read_tokens": int(row["cache_read_tokens"]),
+            "cache_write_tokens": int(row["cache_write_tokens"]),
+            "cost_usd": float(row["cost_usd"]),
+            "ai_credits": float(row["ai_credits"]),
+        }
+
+    def get_ai_usage_by_day(self, days: int = 14, now: datetime | None = None) -> list[dict[str, Any]]:
+        cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=days)).isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    SUBSTR(created_at, 1, 10) AS day,
+                    COUNT(*) AS calls,
+                    COALESCE(SUM(listings_count), 0) AS listings,
+                    COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+                    COALESCE(SUM(ai_credits), 0.0) AS ai_credits
+                FROM ai_usage
+                WHERE created_at >= ?
+                GROUP BY day
+                ORDER BY day ASC
+                """,
+                (cutoff,),
+            ).fetchall()
+        return [
+            {
+                "day": str(r["day"]),
+                "calls": int(r["calls"]),
+                "listings": int(r["listings"]),
+                "cost_usd": float(r["cost_usd"]),
+                "ai_credits": float(r["ai_credits"]),
+            }
+            for r in rows
+        ]
+
+    def get_recent_ai_usage(self, limit: int = 40) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM ai_usage
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def get_stats(self) -> dict[str, int]:
         with self._connect() as conn:

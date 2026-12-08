@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from .config import AppConfig
+from .costs import AIUsageRecord, build_usage_record
 from .models import AnalyzedListing, Listing, RawEmail
 
 logger = logging.getLogger(__name__)
@@ -220,6 +221,43 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
     raise ValueError(f"Impossible de parser le JSON dans la réponse : {text[:200]}")
 
 
+def extract_usage_from_opencode_json(stdout: str) -> dict[str, Any]:
+    """Extrait les compteurs de tokens (et éventuel coût) depuis `opencode run --format json`."""
+    totals = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "reasoning_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_usd": 0.0,
+    }
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        part = event.get("part")
+        if not isinstance(part, dict):
+            continue
+        tokens = part.get("tokens")
+        if isinstance(tokens, dict):
+            totals["input_tokens"] += int(tokens.get("input") or 0)
+            totals["output_tokens"] += int(tokens.get("output") or 0)
+            totals["reasoning_tokens"] += int(tokens.get("reasoning") or 0)
+            cache = tokens.get("cache")
+            if isinstance(cache, dict):
+                totals["cache_read_tokens"] += int(cache.get("read") or 0)
+                totals["cache_write_tokens"] += int(cache.get("write") or 0)
+        if isinstance(part.get("cost"), (int, float)):
+            totals["cost_usd"] += float(part["cost"])
+    return totals
+
+
 def extract_text_from_opencode_json(stdout: str) -> str:
     """Extrait le texte assistant depuis le flux JSONL de `opencode run --format json`."""
     chunks: list[str] = []
@@ -376,10 +414,29 @@ class ListingAnalyzer:
     def __init__(self, cfg: AppConfig) -> None:
         self.cfg = cfg
         self.last_ai_calls: int = 0
+        self.last_usage_records: list[AIUsageRecord] = []
+        self._last_call_usage: dict[str, Any] = {}
+
+    def _record_call_usage(self, context: str, listings_count: int) -> None:
+        u = self._last_call_usage or {}
+        rec = build_usage_record(
+            backend=self.cfg.ai.backend,
+            model=self.cfg.ai.model,
+            context=context,
+            listings_count=listings_count,
+            input_tokens=int(u.get("input_tokens") or 0),
+            output_tokens=int(u.get("output_tokens") or 0),
+            reasoning_tokens=int(u.get("reasoning_tokens") or 0),
+            cache_read_tokens=int(u.get("cache_read_tokens") or 0),
+            cache_write_tokens=int(u.get("cache_write_tokens") or 0),
+            reported_cost_usd=float(u.get("cost_usd") or 0.0) or None,
+        )
+        self.last_usage_records.append(rec)
 
     def analyze_email(self, mail: RawEmail) -> list[AnalyzedListing]:
         """Chemin IA de secours pour les expéditeurs sans adaptateur structuré (ex. GDC)."""
         self.last_ai_calls = 0
+        self.last_usage_records = []
         if self.cfg.ai.backend == "none":
             return self._heuristic_from_email(mail)
         prompt = _build_email_prompt(self.cfg, mail)
@@ -388,25 +445,30 @@ class ListingAnalyzer:
             raw = self._call_llm(prompt)
             data = extract_json_object(raw)
             fallback_url = mail.candidate_urls[0] if mail.candidate_urls else ""
-            return _parse_analyzed_listings(
+            parsed = _parse_analyzed_listings(
                 data,
                 default_source=mail.source,
                 fallback_url=fallback_url,
                 suppress_draft=self.cfg.applicants.has_placeholders,
             )
+            self._record_call_usage("email_fallback", len(parsed))
+            return parsed
         except Exception as exc:
+            self._record_call_usage("email_fallback", 0)
             logger.error("Erreur d'analyse IA sur l'e-mail '%s' : %s — bascule heuristique.", mail.subject, exc)
             return self._heuristic_from_email(mail)
 
     def analyze_listing(self, listing: Listing) -> AnalyzedListing:
         """Note une seule annonce structurée sans écraser ses champs factuels."""
         self.last_ai_calls = 0
+        self.last_usage_records = []
         if self.cfg.ai.backend == "none":
             return self._heuristic_from_listing(listing)
         prompt = _build_batch_scoring_prompt(self.cfg, [listing])
         try:
             self.last_ai_calls = 1
             raw = self._call_llm(prompt)
+            self._record_call_usage("single", 1)
             data = extract_json_object(raw)
             items = data.get("results") or data.get("listings")
             if isinstance(items, list) and items and isinstance(items[0], dict):
@@ -416,12 +478,15 @@ class ListingAnalyzer:
                     suppress_draft=self.cfg.applicants.has_placeholders,
                 )
         except Exception as exc:
+            if not self.last_usage_records:
+                self._record_call_usage("single", 1)
             logger.error("Erreur d'analyse IA sur l'annonce '%s' : %s — bascule heuristique.", listing.title, exc)
         return self._heuristic_from_listing(listing)
 
     def analyze_listings_batch(self, listings: list[Listing]) -> list[AnalyzedListing]:
         """Note les annonces par lots de `ai.batch_size` (défaut 5) avec reprise unitaire si un lot échoue."""
         self.last_ai_calls = 0
+        self.last_usage_records = []
         if not listings:
             return []
         if self.cfg.ai.backend == "none":
@@ -430,18 +495,23 @@ class ListingAnalyzer:
         batch_size = max(1, self.cfg.ai.batch_size)
         results: list[AnalyzedListing] = []
         total_calls = 0
+        all_records: list[AIUsageRecord] = []
 
         for start in range(0, len(listings), batch_size):
             chunk = listings[start : start + batch_size]
             if len(chunk) == 1:
                 results.append(self.analyze_listing(chunk[0]))
                 total_calls += self.last_ai_calls
+                all_records.extend(self.last_usage_records)
                 continue
 
             prompt = _build_batch_scoring_prompt(self.cfg, chunk)
             try:
                 total_calls += 1
                 raw = self._call_llm(prompt)
+                self.last_usage_records = []
+                self._record_call_usage("batch", len(chunk))
+                all_records.extend(self.last_usage_records)
                 data = extract_json_object(raw)
                 items = data.get("results") or data.get("listings")
                 if not isinstance(items, list):
@@ -479,11 +549,14 @@ class ListingAnalyzer:
                 for item in chunk:
                     results.append(self.analyze_listing(item))
                     total_calls += self.last_ai_calls
+                    all_records.extend(self.last_usage_records)
 
         self.last_ai_calls = total_calls
+        self.last_usage_records = all_records
         return results
 
     def _call_llm(self, prompt: str) -> str:
+        self._last_call_usage = {}
         backend = self.cfg.ai.backend.lower()
         if backend == "opencode":
             return self._call_opencode(prompt)
@@ -523,6 +596,7 @@ class ListingAnalyzer:
             if proc.returncode != 0:
                 stderr = (proc.stderr or "").strip()
                 raise RuntimeError(f"opencode run a échoué (code {proc.returncode}) : {stderr[:300]}")
+            self._last_call_usage = extract_usage_from_opencode_json(proc.stdout)
             return extract_text_from_opencode_json(proc.stdout)
         finally:
             try:
@@ -546,6 +620,16 @@ class ListingAnalyzer:
             resp = client.post(url, params={"key": api_key}, json=body)
             resp.raise_for_status()
             data = resp.json()
+        um = data.get("usageMetadata")
+        if isinstance(um, dict):
+            self._last_call_usage = {
+                "input_tokens": int(um.get("promptTokenCount") or 0),
+                "output_tokens": int(um.get("candidatesTokenCount") or 0),
+                "reasoning_tokens": int(um.get("thoughtsTokenCount") or 0),
+                "cache_read_tokens": int(um.get("cachedContentTokenCount") or 0),
+                "cache_write_tokens": 0,
+                "cost_usd": 0.0,
+            }
         candidates = data.get("candidates") or []
         if not candidates:
             raise ValueError("Réponse Gemini sans candidat (bloqué ou vide).")
@@ -575,6 +659,16 @@ class ListingAnalyzer:
             resp = client.post(f"{base_url}/chat/completions", json=body)
             resp.raise_for_status()
             data = resp.json()
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            self._last_call_usage = {
+                "input_tokens": int(usage.get("prompt_tokens") or 0),
+                "output_tokens": int(usage.get("completion_tokens") or 0),
+                "reasoning_tokens": 0,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+                "cost_usd": 0.0,
+            }
         choices = data.get("choices") or []
         if not choices:
             raise ValueError("Réponse OpenAI sans choix.")

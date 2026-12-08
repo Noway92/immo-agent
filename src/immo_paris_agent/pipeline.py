@@ -65,6 +65,22 @@ class AgentPipeline:
                 "les annonces seront marquées 'à vérifier' sans filtrage de trajet."
             )
 
+    def _persist_ai_usage(self) -> None:
+        for rec in self.analyzer.last_usage_records:
+            self.storage.record_ai_usage(
+                backend=rec.backend,
+                model=rec.model,
+                context=rec.context,
+                listings_count=rec.listings_count,
+                input_tokens=rec.input_tokens,
+                output_tokens=rec.output_tokens,
+                reasoning_tokens=rec.reasoning_tokens,
+                cache_read_tokens=rec.cache_read_tokens,
+                cache_write_tokens=rec.cache_write_tokens,
+                cost_usd=rec.cost_usd,
+                ai_credits=rec.ai_credits,
+            )
+
     def run_once(self) -> CycleReport:
         report = CycleReport()
         cards_budget = max(1, self.cfg.polling.max_cards_per_cycle)
@@ -100,6 +116,7 @@ class AgentPipeline:
 
                     logger.info("Nouvel e-mail [%s] : %s", mail.source, mail.subject)
                     analyzed = self.analyzer.analyze_email(mail)
+                    self._persist_ai_usage()
                     report.ai_calls += self.analyzer.last_ai_calls
                     if self.analyzer.last_ai_calls:
                         self.storage.increment_counter("ai_calls", self.analyzer.last_ai_calls)
@@ -220,6 +237,7 @@ class AgentPipeline:
                 SourceEvent(source="seloger", kind="parse_failed", message=mail.subject)
             )
             analyzed = self.analyzer.analyze_email(mail)
+            self._persist_ai_usage()
             report.ai_calls += self.analyzer.last_ai_calls
             if self.analyzer.last_ai_calls:
                 self.storage.increment_counter("ai_calls", self.analyzer.last_ai_calls)
@@ -378,6 +396,7 @@ class AgentPipeline:
             return processed_ids
 
         analyzed_batch = self.analyzer.analyze_listings_batch([s[0] for s in survivors])
+        self._persist_ai_usage()
         report.ai_calls += self.analyzer.last_ai_calls
         if self.analyzer.last_ai_calls:
             self.storage.increment_counter("ai_calls", self.analyzer.last_ai_calls)

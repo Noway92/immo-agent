@@ -6,6 +6,7 @@ config.toml
 data/
 *.db
 *.sqlite3
+docs/couts-ia.html
 
 # Artefacts de diagrammes locaux
 .archify/

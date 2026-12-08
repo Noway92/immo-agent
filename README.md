@@ -78,6 +78,7 @@ uv run immo-agent test-commute               # Teste les trajets à 10h00 (IDFM 
 uv run immo-agent test-ai                    # Teste la notation IA (OpenCode / GitHub Copilot)
 uv run immo-agent once                       # Exécute un cycle complet
 uv run immo-agent watch                      # Lance la veille en continu (idéal dans un pane Herdr)
-uv run immo-agent stats                      # Affiche l'état par source, les compteurs du jour et les rejets
+uv run immo-agent stats                      # Affiche l'état par source, les compteurs du jour et les coûts IA
+uv run immo-agent cost-report                # Génère le rapport HTML autonome des coûts IA (docs/couts-ia.html)
 uv run immo-agent forget-rejected            # Purge uniquement les annonces rejetées (après changement de critères)
 ```

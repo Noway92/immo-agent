@@ -11,6 +11,7 @@ from pathlib import Path
 from .analyzer import ListingAnalyzer
 from .commute import CommuteCalculator
 from .config import load_config
+from .costs import render_cost_report_html
 from .discord import DiscordNotifier
 from .models import AnalyzedListing, Listing
 from .pipeline import AgentPipeline
@@ -355,6 +356,34 @@ def cmd_stats(args: argparse.Namespace) -> int:
         print("\n=== Rejets par raison (total) ===")
         for r, cnt in reasons.items():
             print(f"  - {r}: {cnt}")
+
+    c_today = storage.get_ai_cost_summary(days=1)
+    c_week = storage.get_ai_cost_summary(days=7)
+    c_total = storage.get_ai_cost_summary(days=None)
+    print("\n=== Coûts IA estimés (1 crédit = 0,01 $) ===")
+    print(
+        f"  - 24 h  : {c_today['ai_credits']:.2f} cr (${c_today['cost_usd']:.4f}) "
+        f"| {c_today['calls']} appel(s), {c_today['listings']} annonce(s)"
+    )
+    print(
+        f"  - 7 j   : {c_week['ai_credits']:.2f} cr (${c_week['cost_usd']:.4f}) "
+        f"| {c_week['calls']} appel(s), {c_week['listings']} annonce(s)"
+    )
+    print(
+        f"  - Total : {c_total['ai_credits']:.2f} cr (${c_total['cost_usd']:.4f}) "
+        f"| {c_total['calls']} appel(s), {c_total['listings']} annonce(s)"
+    )
+    return 0
+
+
+def cmd_cost_report(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    storage = Storage(cfg.db_path)
+    out = Path(args.output)
+    if not out.is_absolute():
+        out = cfg.base_dir / out
+    written = render_cost_report_html(storage, out)
+    print(f"Rapport des coûts IA généré : {written}")
     return 0
 
 
@@ -385,7 +414,9 @@ def build_parser() -> argparse.ArgumentParser:
         default="Pernety, 75014 Paris, France",
         help="Adresse ou quartier de départ pour le test",
     )
-    sub.add_parser("stats", help="Affiche les statistiques de la base SQLite")
+    sub.add_parser("stats", help="Affiche les statistiques, l'état par source et les coûts IA")
+    cr_p = sub.add_parser("cost-report", help="Génère un rapport HTML autonome des coûts IA (docs/couts-ia.html)")
+    cr_p.add_argument("-o", "--output", default="docs/couts-ia.html", help="Chemin du rapport HTML (défaut: docs/couts-ia.html)")
     return parser
 
 
@@ -407,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
         "forget-rejected": cmd_forget_rejected,
         "test-commute": cmd_test_commute,
         "stats": cmd_stats,
+        "cost-report": cmd_cost_report,
     }
     try:
         return handlers[args.command](args)
