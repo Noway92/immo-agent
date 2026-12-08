@@ -85,6 +85,15 @@ class GmailSourceConfig:
             "leboncoin.fr",
         ]
     )
+    seloger_ignore_subject_patterns: list[str] = field(
+        default_factory=lambda: [
+            "vous adresse ses dernières exclusivités",
+            "dernières exclusivités",
+            "dernieres exclusivites",
+        ]
+    )
+    seloger_max_resolutions_per_run: int = 30
+    seloger_resolve_delay_seconds: float = 0.25
 
 
 @dataclass(slots=True)

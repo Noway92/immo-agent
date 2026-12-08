@@ -1,0 +1,45 @@
+From: SeLoger <alertes@mail.seloger.com>
+To: locataire@example.invalid
+Subject: 2 nouvelles annonces : Paris
+Date: Tue, 08 Dec 2026 13:30:00 +0100
+Message-ID: <fixture-multi@mail.seloger.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+
+2 nouvelles annonces : Paris
+
+https://click.by.seloger.com/?qs=FAKE_HEADER_LINK
+
+2 nouvelles annonces pour vous à Paris
+
+https://click.by.seloger.com/?qs=FAKE_AD_1
+2 500 €/mois hors charges
+https://click.by.seloger.com/?qs=FAKE_AD_1_TITLE
+Appartement Paris 15
+https://click.by.seloger.com/?qs=FAKE_AD_1_SPECS
+3 pièces . 57,5 m²
+https://click.by.seloger.com/?qs=FAKE_AD_1_LOC
+Dupleix-Motte Picquet,
+Paris 15ème arrondissement
+(75015)
+https://click.by.seloger.com/?qs=FAKE_AD_1_CTA
+Voir l'annonce
+
+https://click.by.seloger.com/?qs=FAKE_PROMO_LINK
+Vous souhaitez investir dans l'immobilier locatif ?
+
+https://click.by.seloger.com/?qs=FAKE_AD_2
+1 750 €/mois charges comprises
+https://click.by.seloger.com/?qs=FAKE_AD_2_TITLE
+Appartement · 47 m² · 3 pièces · 2 chambres
+https://click.by.seloger.com/?qs=FAKE_AD_2_SPECS
+3 pièces . 47 m²
+https://click.by.seloger.com/?qs=FAKE_AD_2_LOC
+Clignancourt-Jules Joffrin,
+Paris 18ème arrondissement
+(75018)
+https://click.by.seloger.com/?qs=FAKE_AD_2_CTA
+Voir l'annonce
+
+https://click.by.seloger.com/?qs=FAKE_UNSUB_LINK
+Gérer mes alertes et abonnements | Arrêter cette alerte

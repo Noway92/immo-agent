@@ -74,6 +74,11 @@ allowed_domains = [
     "loueragile.fr",
     "leboncoin.fr",
 ]
+seloger_ignore_subject_patterns = [
+    "vous adresse ses dernières exclusivités",
+    "dernières exclusivités",
+]
+seloger_max_resolutions_per_run = 30
 
 [sources.jinka_api]
 # Optionnel : interroge directement ton compte Jinka en plus des emails
