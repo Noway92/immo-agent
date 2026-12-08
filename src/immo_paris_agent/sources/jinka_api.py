@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 
 from ..config import JinkaSourceConfig, SecretsConfig
-from ..models import RawListing
+from ..models import Listing
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +18,7 @@ class JinkaAPISource:
         self.cfg = cfg
         self.secrets = secrets
 
-    def fetch_listings(self) -> list[RawListing]:
+    def fetch_listings(self) -> list[Listing]:
         if not self.cfg.enabled:
             return []
         if not self.secrets.jinka_access_token:
@@ -31,7 +31,7 @@ class JinkaAPISource:
             "Accept": "application/json",
             "User-Agent": "immo-paris-agent/0.1",
         }
-        listings: list[RawListing] = []
+        listings: list[Listing] = []
         with httpx.Client(headers=headers, timeout=20.0) as client:
             alerts_resp = client.get(f"{base}/alert")
             alerts_resp.raise_for_status()
@@ -54,9 +54,9 @@ class JinkaAPISource:
                         listings.append(parsed)
         return listings
 
-    def _parse_ad(self, ad: dict[str, Any]) -> RawListing | None:
+    def _parse_ad(self, ad: dict[str, Any]) -> Listing | None:
         ad_id = str(ad.get("id") or "").strip()
-        url = str(ad.get("url") or ad.get("source_url") or (f"https://www.jinka.fr/alert_result?ad={ad_id}" if ad_id else "")).strip()
+        url = str(ad.get("webview_link") or ad.get("url") or ad.get("source_url") or "").strip()
         if not url:
             return None
         price = ad.get("rent") if ad.get("rent") is not None else ad.get("price")
@@ -65,11 +65,13 @@ class JinkaAPISource:
         bedrooms = ad.get("bedroom") if ad.get("bedroom") is not None else ad.get("bedrooms")
         zipcode = str(ad.get("postal_code") or ad.get("zipcode") or "").strip() or None
         city = str(ad.get("city") or "").strip() or None
-        origin = str(ad.get("source") or "jinka").strip()
+        origin = str(ad.get("source_label") or ad.get("source") or "jinka").strip()
         title = str(ad.get("title") or f"Annonce Jinka ({origin}) - {city or ''} {zipcode or ''}").strip()
         description = str(ad.get("description") or "").strip()
-        return RawListing(
-            source="jinka",
+        return Listing(
+            site="jinka",
+            site_id=ad_id or None,
+            source_label=origin,
             url=url,
             title=title,
             description=description or f"Source d'origine: {origin}. {title}",
@@ -81,7 +83,6 @@ class JinkaAPISource:
             city=city,
             furnished=ad.get("furnished") if isinstance(ad.get("furnished"), bool) else None,
             published_at=str(ad.get("created_at") or "") or None,
-            external_id=ad_id or None,
         )
 
 

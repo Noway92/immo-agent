@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 
 from .config import AppConfig
-from .models import AnalyzedListing, RawEmail, RawListing
+from .models import AnalyzedListing, Listing, RawEmail
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +107,7 @@ def _build_email_prompt(cfg: AppConfig, mail: RawEmail) -> str:
     )
 
 
-def _build_listing_prompt(cfg: AppConfig, listing: RawListing) -> str:
+def _build_listing_prompt(cfg: AppConfig, listing: Listing) -> str:
     return (
         "Tu es un assistant expert de la recherche locative à Paris.\n"
         "Analyse cette annonce de location par rapport aux critères ci-dessous.\n\n"
@@ -331,7 +331,7 @@ class ListingAnalyzer:
             logger.error("Erreur d'analyse IA sur l'e-mail '%s' : %s — bascule heuristique.", mail.subject, exc)
             return self._heuristic_from_email(mail)
 
-    def analyze_listing(self, listing: RawListing) -> AnalyzedListing:
+    def analyze_listing(self, listing: Listing) -> AnalyzedListing:
         if self.cfg.ai.backend == "none":
             return self._heuristic_from_listing(listing)
         prompt = _build_listing_prompt(self.cfg, listing)
@@ -474,11 +474,13 @@ class ListingAnalyzer:
             )
         ]
 
-    def _heuristic_from_listing(self, listing: RawListing) -> AnalyzedListing:
+    def _heuristic_from_listing(self, listing: Listing) -> AnalyzedListing:
         text = f"{listing.title}\n{listing.description}"
         score = self._heuristic_score(listing.price, listing.surface, listing.zipcode, text)
         return AnalyzedListing(
-            source=listing.source,
+            source=listing.site,
+            site_id=listing.site_id,
+            source_label=listing.source_label,
             title=listing.title,
             url=listing.url,
             price=listing.price,
@@ -486,10 +488,10 @@ class ListingAnalyzer:
             rooms=listing.rooms,
             bedrooms=listing.bedrooms,
             zipcode=listing.zipcode,
-            neighborhood=listing.city,
+            neighborhood=listing.neighborhood or listing.city,
             score=score,
             summary="Extraction heuristique (sans IA).",
-            draft_message=self._default_draft_message(listing.source),
+            draft_message=self._default_draft_message(listing.site),
         )
 
     def _heuristic_score(

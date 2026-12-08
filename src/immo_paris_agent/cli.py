@@ -11,8 +11,9 @@ from .analyzer import ListingAnalyzer
 from .commute import CommuteCalculator
 from .config import load_config
 from .discord import DiscordNotifier
-from .models import AnalyzedListing, RawListing
+from .models import AnalyzedListing, Listing
 from .pipeline import AgentPipeline
+from .sources import get_source_adapter, list_registered_sources
 from .sources.gmail_imap import GmailIMAPSource
 from .storage import Storage
 
@@ -112,8 +113,9 @@ def cmd_test_gmail(args: argparse.Namespace) -> int:
 def cmd_test_ai(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     analyzer = ListingAnalyzer(cfg)
-    sample = RawListing(
-        source="seloger",
+    sample = Listing(
+        site="seloger",
+        site_id="TEST001",
         url="https://www.seloger.com/annonces/locations/appartement/paris-11eme-75/test.htm",
         title="Appartement 3 pièces 56 m² Paris 11e — Idéal colocation",
         description=(
@@ -217,6 +219,38 @@ def cmd_test_commute(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_test_source(args: argparse.Namespace) -> int:
+    """Interroge un adaptateur enregistré sans écrire d'annonces ni appeler l'IA (met à jour last_run)."""
+    cfg = load_config(args.config)
+    storage = Storage(cfg.db_path)
+    adapter = get_source_adapter(args.name, cfg)
+    batch = adapter.fetch(storage, include_seen=args.include_seen)
+    storage.record_source_run(adapter.name)
+    for ev in batch.events:
+        if ev.kind in ("blocked", "auth_expired", "error"):
+            storage.record_source_event(ev)
+        print(f"[événement {ev.source}] {ev.kind} : {ev.message or 'OK'} (items={ev.items_count})")
+
+    limit = max(1, args.limit)
+    print(f"\nSource '{adapter.name}' : {len(batch.listings)} annonce(s) normalisée(s) (affichage max {limit}) :")
+    for item in batch.listings[:limit]:
+        origin = f" via {item.source_label}" if item.source_label else ""
+        print(
+            f"  - [{item.site}:{item.site_id or '?'}]{origin} {item.title} | "
+            f"{item.price}€ | {item.surface}m² | {item.rooms}p / {item.bedrooms}ch | "
+            f"{item.zipcode or ''} {item.city or ''} | {item.url}"
+        )
+    return 0
+
+
+def cmd_forget_rejected(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    storage = Storage(cfg.db_path)
+    deleted = storage.forget_rejected()
+    print(f"{deleted} annonce(s) rejetée(s) supprimée(s) de la base (les annonces postées/baseline sont conservées).")
+    return 0
+
+
 def cmd_stats(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     storage = Storage(cfg.db_path)
@@ -243,6 +277,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("test-discord", help="Envoie une fausse annonce de test sur Discord")
     sub.add_parser("test-gmail", help="Vérifie la connexion IMAP Gmail et liste les alertes récentes")
     sub.add_parser("test-ai", help="Teste l'analyse IA sur une annonce T3 fictive")
+    ts_p = sub.add_parser("test-source", help="Teste un adaptateur de source sans écrire d'annonce ni appeler l'IA")
+    ts_p.add_argument("name", help=f"Nom de la source ({', '.join(list_registered_sources()) or 'seloger|leboncoin|jinka'})")
+    ts_p.add_argument("--include-seen", action="store_true", help="Inclut les mails/annonces déjà vus")
+    ts_p.add_argument("--limit", type=int, default=5, help="Nombre max d'annonces affichées (défaut: 5)")
+    sub.add_parser("forget-rejected", help="Purge les annonces rejetées (utile après un changement de critères)")
     commute_p = sub.add_parser("test-commute", help="Teste le calcul de temps de trajet (Google Routes ou IDFM)")
     commute_p.add_argument(
         "--origin",
@@ -267,6 +306,8 @@ def main(argv: list[str] | None = None) -> int:
         "test-discord": cmd_test_discord,
         "test-gmail": cmd_test_gmail,
         "test-ai": cmd_test_ai,
+        "test-source": cmd_test_source,
+        "forget-rejected": cmd_forget_rejected,
         "test-commute": cmd_test_commute,
         "stats": cmd_stats,
     }

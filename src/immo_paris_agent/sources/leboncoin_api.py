@@ -4,7 +4,7 @@ import logging
 import time
 
 from ..config import LeboncoinSourceConfig
-from ..models import RawListing
+from ..models import Listing
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +17,7 @@ class LeboncoinAPISource:
         self._last_run_ts: float = 0.0
         self._cooldown_until: float = 0.0
 
-    def fetch_listings(self) -> list[RawListing]:
+    def fetch_listings(self) -> list[Listing]:
         if not self.cfg.enabled or not self.cfg.search_urls:
             return []
 
@@ -34,12 +34,12 @@ class LeboncoinAPISource:
         except ImportError:
             logger.warning(
                 "sources.leboncoin_api.enabled = true mais le paquet 'lbc' n'est pas installé. "
-                "Lance `uv sync --extra leboncoin` ou utilise les alertes Gmail Leboncoin."
+                "Lance `uv sync`."
             )
             return []
 
         self._last_run_ts = now
-        listings: list[RawListing] = []
+        listings: list[Listing] = []
         try:
             client = lbc.Client()
         except Exception as exc:
@@ -63,19 +63,22 @@ class LeboncoinAPISource:
                 continue
 
             for ad in getattr(result, "ads", []) or []:
-                attrs = {
-                    getattr(a, "key", ""): getattr(a, "value", None)
-                    for a in (getattr(ad, "attributes", None) or [])
-                }
+                raw_attrs = getattr(ad, "attributes", None) or {}
+                if isinstance(raw_attrs, dict):
+                    attrs = {k: getattr(v, "value", v) for k, v in raw_attrs.items()}
+                else:
+                    attrs = {getattr(a, "key", ""): getattr(a, "value", None) for a in raw_attrs}
                 surface = _to_float(attrs.get("square"))
                 rooms = _to_int(attrs.get("rooms"))
                 bedrooms = _to_int(attrs.get("bedrooms"))
                 loc = getattr(ad, "location", None)
                 zipcode = getattr(loc, "zipcode", None) if loc else None
                 city = getattr(loc, "city", None) if loc else None
+                ad_id = str(getattr(ad, "id", "") or "").strip() or None
                 listings.append(
-                    RawListing(
-                        source="leboncoin",
+                    Listing(
+                        site="leboncoin",
+                        site_id=ad_id,
                         url=str(getattr(ad, "url", "") or ""),
                         title=str(getattr(ad, "subject", "") or "Annonce Leboncoin"),
                         description=str(getattr(ad, "body", "") or ""),
@@ -86,7 +89,6 @@ class LeboncoinAPISource:
                         zipcode=str(zipcode) if zipcode else None,
                         city=str(city) if city else None,
                         published_at=str(getattr(ad, "first_publication_date", "") or "") or None,
-                        external_id=str(getattr(ad, "id", "") or "") or None,
                     )
                 )
         return listings

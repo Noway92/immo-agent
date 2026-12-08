@@ -209,6 +209,8 @@ def parse_email_bytes(uid: str, raw_bytes: bytes) -> RawEmail:
         source=source,
         text_body=body,
         candidate_urls=urls,
+        text_plain=text_joined,
+        html=html_joined,
     )
 
 
@@ -311,11 +313,15 @@ class GmailIMAPSource:
                 pass
         return matched
 
-    def fetch_recent_emails(self, already_seen_check=None) -> list[RawEmail]:
+    def fetch_recent_emails(
+        self,
+        already_seen_check=None,
+        lookback_days: int | None = None,
+    ) -> list[RawEmail]:
         conn = self._open_connection()
         results: list[RawEmail] = []
         try:
-            since = _imap_since_date(self.cfg.lookback_days)
+            since = _imap_since_date(lookback_days if lookback_days is not None else self.cfg.lookback_days)
             status, data = conn.uid("SEARCH", None, "SINCE", since)
             if status != "OK" or not data or not data[0]:
                 return []

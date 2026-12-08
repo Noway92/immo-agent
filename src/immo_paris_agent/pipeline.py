@@ -7,7 +7,7 @@ from .analyzer import ListingAnalyzer
 from .commute import CommuteCalculator
 from .config import AppConfig
 from .discord import DiscordNotifier
-from .models import AnalyzedListing
+from .models import AnalyzedListing, SourceEvent
 from .sources.gmail_imap import GmailIMAPSource
 from .sources.jinka_api import JinkaAPISource
 from .sources.leboncoin_api import LeboncoinAPISource
@@ -45,7 +45,11 @@ class AgentPipeline:
         # 1. Alertes Gmail (SeLoger, Gens de Confiance, Jinka, Leboncoin)
         if self.cfg.gmail.enabled:
             try:
-                emails = self.gmail.fetch_recent_emails(already_seen_check=self.storage.is_email_seen)
+                lookback = self.storage.gmail_lookback_days(self.cfg.gmail.lookback_days)
+                emails = self.gmail.fetch_recent_emails(
+                    already_seen_check=self.storage.is_email_seen,
+                    lookback_days=lookback,
+                )
                 report.emails_fetched = len(emails)
                 processed_uids: list[str] = []
 
@@ -70,9 +74,15 @@ class AgentPipeline:
 
                 if processed_uids and self.cfg.gmail.mark_as_read:
                     self.gmail.mark_as_read(processed_uids)
+                self.storage.record_source_event(
+                    SourceEvent(source="gmail", kind="ok", items_count=len(emails))
+                )
             except Exception as exc:
                 report.errors += 1
                 logger.error("Erreur source Gmail IMAP : %s", exc)
+                self.storage.record_source_event(
+                    SourceEvent(source="gmail", kind="error", message=str(exc))
+                )
 
         # 2. API Jinka directe (optionnel)
         if self.cfg.jinka_api.enabled:
@@ -80,7 +90,9 @@ class AgentPipeline:
                 raw_listings = self.jinka.fetch_listings()
                 report.direct_listings_fetched += len(raw_listings)
                 for raw in raw_listings:
-                    if self.storage.is_listing_seen(raw.url, raw.source, raw.title, raw.price):
+                    if self.storage.is_listing_seen(
+                        raw.url, raw.site, raw.title, raw.price, site_id=raw.site_id
+                    ):
                         continue
                     analyzed_one = self.analyzer.analyze_listing(raw)
                     report.listings_analyzed += 1
@@ -95,7 +107,9 @@ class AgentPipeline:
                 raw_listings = self.leboncoin.fetch_listings()
                 report.direct_listings_fetched += len(raw_listings)
                 for raw in raw_listings:
-                    if self.storage.is_listing_seen(raw.url, raw.source, raw.title, raw.price):
+                    if self.storage.is_listing_seen(
+                        raw.url, raw.site, raw.title, raw.price, site_id=raw.site_id
+                    ):
                         continue
                     analyzed_one = self.analyzer.analyze_listing(raw)
                     report.listings_analyzed += 1
@@ -107,8 +121,10 @@ class AgentPipeline:
         return report
 
     def _handle_analyzed_listing(self, item: AnalyzedListing, report: CycleReport) -> bool:
-        if self.storage.is_listing_seen(item.url, item.source, item.title, item.price):
-            logger.debug("Annonce déjà vue (URL/ID), ignorée : %s", item.title)
+        if self.storage.is_listing_seen(
+            item.url, item.source, item.title, item.price, site_id=item.site_id
+        ):
+            logger.debug("Annonce déjà vue (site:id / URL), ignorée : %s", item.title)
             return True
 
         similar = self.storage.find_similar_listing(item.price, item.surface, item.zipcode)

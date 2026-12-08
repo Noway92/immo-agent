@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import logging
+import math
 import sqlite3
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from .models import AnalyzedListing
+from .models import AnalyzedListing, Listing, SourceEvent
+
+logger = logging.getLogger(__name__)
 
 _TRACKING_PARAMS = {
     "utm_source",
@@ -50,12 +55,22 @@ def canonicalize_url(url: str) -> str:
     )
 
 
-def listing_canonical_id(url: str, source: str, title: str, price: int | None) -> str:
+def listing_canonical_id(
+    url: str,
+    source: str,
+    title: str = "",
+    price: int | None = None,
+    site_id: str | None = None,
+) -> str:
+    """Identité canonique : `site:site_id` si l'ID du site est connu, sinon hash d'URL canonique."""
+    site_clean = source.strip().lower()
+    if site_clean and site_id and str(site_id).strip():
+        return f"{site_clean}:{str(site_id).strip()}"
     norm_url = canonicalize_url(url)
     if norm_url:
-        return hashlib.sha256(norm_url.encode("utf-8")).hexdigest()[:24]
-    fallback = f"{source.lower()}|{title.strip().lower()}|{price or ''}"
-    return hashlib.sha256(fallback.encode("utf-8")).hexdigest()[:24]
+        return f"url:{hashlib.sha256(norm_url.encode('utf-8')).hexdigest()[:24]}"
+    fallback = f"{site_clean}|{title.strip().lower()}|{price or ''}"
+    return f"fb:{hashlib.sha256(fallback.encode('utf-8')).hexdigest()[:24]}"
 
 
 def compute_soft_fingerprint(price: int | None, surface: float | None, zipcode: str | None) -> str | None:
@@ -67,8 +82,18 @@ def compute_soft_fingerprint(price: int | None, surface: float | None, zipcode: 
     return f"{z[:5]}:{int(price)}:{int(round(surface))}"
 
 
+def _parse_iso(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
 class Storage:
-    """Stockage SQLite local pour la déduplication des e-mails et annonces."""
+    """Stockage SQLite v2 pour déduplication, état des sources et suivi des rejets."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
@@ -89,8 +114,52 @@ class Storage:
         finally:
             conn.close()
 
+    def _is_legacy_schema(self, conn: sqlite3.Connection) -> bool:
+        row = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='seen_listings'"
+        ).fetchone()
+        if not row:
+            return False
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(seen_listings)").fetchall()}
+        return not {"site", "site_id", "status", "reason"}.issubset(cols)
+
+    def _backup_database(self, src_conn: sqlite3.Connection) -> Path:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        backup_path = self.db_path.with_name(f"{self.db_path.name}.bak.{stamp}")
+        counter = 1
+        while backup_path.exists():
+            backup_path = self.db_path.with_name(f"{self.db_path.name}.bak.{stamp}-{counter}")
+            counter += 1
+        dst_conn = sqlite3.connect(backup_path)
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+        return backup_path
+
     def _init_db(self) -> None:
+        preserved_emails: list[tuple[str, str, str, str, str]] = []
         with self._connect() as conn:
+            if self._is_legacy_schema(conn):
+                backup_path = self._backup_database(conn)
+                logger.warning(
+                    "Ancien schéma SQLite détecté : sauvegarde créée dans %s puis création de la base v2.",
+                    backup_path,
+                )
+                has_emails = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='seen_emails'"
+                ).fetchone()
+                if has_emails:
+                    rows = conn.execute(
+                        "SELECT email_key, source, sender, subject, processed_at FROM seen_emails"
+                    ).fetchall()
+                    preserved_emails = [
+                        (r["email_key"], r["source"], r["sender"], r["subject"], r["processed_at"])
+                        for r in rows
+                    ]
+                conn.execute("DROP TABLE IF EXISTS seen_listings")
+                conn.execute("DROP TABLE IF EXISTS seen_emails")
+
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS seen_emails (
@@ -103,7 +172,8 @@ class Storage:
 
                 CREATE TABLE IF NOT EXISTS seen_listings (
                     canonical_id TEXT PRIMARY KEY,
-                    source TEXT NOT NULL,
+                    site TEXT NOT NULL,
+                    site_id TEXT,
                     url TEXT NOT NULL,
                     title TEXT NOT NULL,
                     price INTEGER,
@@ -111,14 +181,41 @@ class Storage:
                     zipcode TEXT,
                     fingerprint TEXT,
                     score INTEGER,
+                    status TEXT NOT NULL DEFAULT 'posted',
+                    reason TEXT,
                     discord_channel TEXT,
                     created_at TEXT NOT NULL
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_listings_fingerprint
                     ON seen_listings(fingerprint);
+
+                CREATE INDEX IF NOT EXISTS idx_listings_status
+                    ON seen_listings(status);
+
+                CREATE TABLE IF NOT EXISTS source_state (
+                    source TEXT PRIMARY KEY,
+                    last_run_at TEXT,
+                    last_success_at TEXT,
+                    last_item_at TEXT,
+                    cooldown_until TEXT,
+                    consecutive_errors INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    alert_active INTEGER NOT NULL DEFAULT 0,
+                    last_alert_at TEXT
+                );
                 """
             )
+            if preserved_emails:
+                conn.executemany(
+                    """
+                    INSERT OR IGNORE INTO seen_emails (email_key, source, sender, subject, processed_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    preserved_emails,
+                )
+
+    # --- E-mails ---
 
     def is_email_seen(self, email_key: str) -> bool:
         with self._connect() as conn:
@@ -155,8 +252,17 @@ class Storage:
             )
             return conn.total_changes - before
 
-    def is_listing_seen(self, url: str, source: str = "", title: str = "", price: int | None = None) -> bool:
-        cid = listing_canonical_id(url, source, title, price)
+    # --- Annonces ---
+
+    def is_listing_seen(
+        self,
+        url: str,
+        source: str = "",
+        title: str = "",
+        price: int | None = None,
+        site_id: str | None = None,
+    ) -> bool:
+        cid = listing_canonical_id(url, source, title, price, site_id=site_id)
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT 1 FROM seen_listings WHERE canonical_id = ?", (cid,)
@@ -172,33 +278,43 @@ class Storage:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT source, url FROM seen_listings
-                WHERE fingerprint = ?
+                SELECT site, url FROM seen_listings
+                WHERE fingerprint = ? AND status IN ('posted', 'filtered_score')
                 ORDER BY created_at DESC
                 LIMIT 1
                 """,
                 (fp,),
             ).fetchone()
             if row:
-                return str(row["source"]), str(row["url"])
+                return str(row["site"]), str(row["url"])
             return None
 
-    def save_listing(self, listing: AnalyzedListing, discord_channel: str | None = None) -> bool:
-        cid = listing_canonical_id(listing.url, listing.source, listing.title, listing.price)
+    def save_listing(
+        self,
+        listing: AnalyzedListing,
+        discord_channel: str | None = None,
+        status: str | None = None,
+        reason: str | None = None,
+    ) -> bool:
+        cid = listing_canonical_id(
+            listing.url, listing.source, listing.title, listing.price, site_id=listing.site_id
+        )
         fp = compute_soft_fingerprint(listing.price, listing.surface, listing.zipcode)
+        eff_status = status or ("posted" if discord_channel else "filtered_score")
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO seen_listings (
-                    canonical_id, source, url, title, price, surface, zipcode,
-                    fingerprint, score, discord_channel, created_at
+                    canonical_id, site, site_id, url, title, price, surface, zipcode,
+                    fingerprint, score, status, reason, discord_channel, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     cid,
                     listing.source,
+                    listing.site_id,
                     canonicalize_url(listing.url) or listing.url,
                     listing.title,
                     listing.price,
@@ -206,18 +322,191 @@ class Storage:
                     listing.zipcode,
                     fp,
                     listing.score,
+                    eff_status,
+                    reason,
                     discord_channel,
                     now,
                 ),
             )
             return cur.rowcount > 0
 
+    def save_raw_listing(
+        self,
+        listing: Listing,
+        status: str,
+        reason: str | None = None,
+    ) -> bool:
+        cid = listing_canonical_id(
+            listing.url, listing.site, listing.title, listing.price, site_id=listing.site_id
+        )
+        fp = compute_soft_fingerprint(listing.price, listing.surface, listing.zipcode)
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO seen_listings (
+                    canonical_id, site, site_id, url, title, price, surface, zipcode,
+                    fingerprint, score, status, reason, discord_channel, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cid,
+                    listing.site,
+                    listing.site_id,
+                    canonicalize_url(listing.url) or listing.url,
+                    listing.title,
+                    listing.price,
+                    listing.surface,
+                    listing.zipcode,
+                    fp,
+                    None,
+                    status,
+                    reason,
+                    None,
+                    now,
+                ),
+            )
+            return cur.rowcount > 0
+
+    def forget_rejected(self) -> int:
+        """Supprime uniquement les annonces enregistrées en statut `rejected`."""
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM seen_listings WHERE status = 'rejected'")
+            return cur.rowcount
+
+    # --- État des sources & garde-fous persistés ---
+
+    def get_source_state(self, source: str) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM source_state WHERE source = ?", (source,)
+            ).fetchone()
+            return dict(row) if row else {}
+
+    def record_source_run(self, source: str, now: datetime | None = None) -> None:
+        ts = (now or datetime.now(timezone.utc)).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO source_state (source, last_run_at)
+                VALUES (?, ?)
+                ON CONFLICT(source) DO UPDATE SET last_run_at = excluded.last_run_at
+                """,
+                (source, ts),
+            )
+
+    def record_source_event(self, event: SourceEvent, now: datetime | None = None) -> None:
+        ref = now or datetime.now(timezone.utc)
+        ts = ref.isoformat()
+        cooldown_ts = (
+            (ref + timedelta(seconds=event.cooldown_seconds)).isoformat()
+            if event.cooldown_seconds > 0
+            else None
+        )
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM source_state WHERE source = ?", (event.source,)
+            ).fetchone()
+            prev = dict(row) if row else {}
+
+            last_success = prev.get("last_success_at")
+            last_item = prev.get("last_item_at")
+            cooldown_until = prev.get("cooldown_until")
+            consec_errors = int(prev.get("consecutive_errors") or 0)
+            last_error = prev.get("last_error")
+
+            if event.kind == "ok":
+                last_success = ts
+                consec_errors = 0
+                last_error = None
+                if event.items_count > 0:
+                    last_item = ts
+            else:
+                consec_errors += 1
+                last_error = f"{event.kind}: {event.message}".strip(": ")
+                if cooldown_ts:
+                    cooldown_until = cooldown_ts
+
+            conn.execute(
+                """
+                INSERT INTO source_state (
+                    source, last_run_at, last_success_at, last_item_at,
+                    cooldown_until, consecutive_errors, last_error,
+                    alert_active, last_alert_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(source) DO UPDATE SET
+                    last_run_at = excluded.last_run_at,
+                    last_success_at = excluded.last_success_at,
+                    last_item_at = excluded.last_item_at,
+                    cooldown_until = excluded.cooldown_until,
+                    consecutive_errors = excluded.consecutive_errors,
+                    last_error = excluded.last_error
+                """,
+                (
+                    event.source,
+                    ts,
+                    last_success,
+                    last_item,
+                    cooldown_until,
+                    consec_errors,
+                    last_error,
+                    int(prev.get("alert_active") or 0),
+                    prev.get("last_alert_at"),
+                ),
+            )
+
+    def is_source_ready(
+        self,
+        source: str,
+        min_interval_seconds: int,
+        now: datetime | None = None,
+    ) -> tuple[bool, str]:
+        ref = now or datetime.now(timezone.utc)
+        state = self.get_source_state(source)
+        if not state:
+            return True, ""
+
+        cooldown_dt = _parse_iso(state.get("cooldown_until"))
+        if cooldown_dt and ref < cooldown_dt:
+            remaining = int((cooldown_dt - ref).total_seconds())
+            return False, f"cooldown ({remaining}s restantes)"
+
+        last_run_dt = _parse_iso(state.get("last_run_at"))
+        if last_run_dt and min_interval_seconds > 0:
+            elapsed = (ref - last_run_dt).total_seconds()
+            if elapsed < min_interval_seconds:
+                remaining = int(min_interval_seconds - elapsed)
+                return False, f"intervalle ({remaining}s restantes)"
+
+        return True, ""
+
+    def hours_since_last_success(self, source: str, now: datetime | None = None) -> float | None:
+        state = self.get_source_state(source)
+        dt = _parse_iso(state.get("last_success_at"))
+        if not dt:
+            return None
+        ref = now or datetime.now(timezone.utc)
+        return max(0.0, (ref - dt).total_seconds() / 3600.0)
+
+    def gmail_lookback_days(self, default_days: int, now: datetime | None = None) -> int:
+        """Retourne max(default_days, jours depuis dernier succès + 1) pour rattraper un arrêt."""
+        hours = self.hours_since_last_success("gmail", now=now)
+        if hours is None:
+            return max(1, default_days)
+        days_needed = math.ceil(hours / 24.0) + 1
+        return max(default_days, days_needed)
+
     def get_stats(self) -> dict[str, int]:
         with self._connect() as conn:
             emails = conn.execute("SELECT COUNT(*) FROM seen_emails").fetchone()[0]
             listings = conn.execute("SELECT COUNT(*) FROM seen_listings").fetchone()[0]
             sent = conn.execute(
-                "SELECT COUNT(*) FROM seen_listings WHERE discord_channel IS NOT NULL"
+                "SELECT COUNT(*) FROM seen_listings WHERE status = 'posted'"
+            ).fetchone()[0]
+            rejected = conn.execute(
+                "SELECT COUNT(*) FROM seen_listings WHERE status = 'rejected'"
             ).fetchone()[0]
             top = conn.execute(
                 "SELECT COUNT(*) FROM seen_listings WHERE score >= 7"
@@ -226,5 +515,6 @@ class Storage:
             "emails_processed": int(emails),
             "listings_seen": int(listings),
             "discord_sent": int(sent),
+            "rejected": int(rejected),
             "high_score_listings": int(top),
         }
