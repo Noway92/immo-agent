@@ -138,6 +138,23 @@ class Storage:
                 (email_key, source, sender, subject, now),
             )
 
+    def mark_emails_seen_bulk(self, rows: list[tuple[str, str, str, str]]) -> int:
+        """Marque un lot d'e-mails (email_key, source, sender, subject) comme vus en une transaction."""
+        if not rows:
+            return 0
+        now = datetime.now(timezone.utc).isoformat()
+        payload = [(k, src, snd, sub, now) for (k, src, snd, sub) in rows]
+        with self._connect() as conn:
+            before = conn.total_changes
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO seen_emails (email_key, source, sender, subject, processed_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                payload,
+            )
+            return conn.total_changes - before
+
     def is_listing_seen(self, url: str, source: str = "", title: str = "", price: int | None = None) -> bool:
         cid = listing_canonical_id(url, source, title, price)
         with self._connect() as conn:

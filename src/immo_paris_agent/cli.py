@@ -17,6 +17,16 @@ from .sources.gmail_imap import GmailIMAPSource
 from .storage import Storage
 
 
+def _configure_console_utf8() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _setup_logging(verbose: bool) -> None:
     level = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(
@@ -130,6 +140,22 @@ def cmd_test_ai(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_baseline(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    storage = Storage(cfg.db_path)
+    total_emails = 0
+    if cfg.gmail.enabled:
+        source = GmailIMAPSource(cfg.gmail, cfg.secrets)
+        headers = source.fetch_all_matching_headers()
+        added = storage.mark_emails_seen_bulk(headers)
+        total_emails = len(headers)
+        print(
+            f"Baseline Gmail ({cfg.gmail.mailbox}) : {total_emails} e-mail(s) trouvés "
+            f"({added} nouvellement marqués comme vus, sans analyse ni envoi Discord)."
+        )
+    return 0
+
+
 def cmd_once(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     pipeline = AgentPipeline(cfg)
@@ -211,6 +237,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Crée config.toml et .env depuis les exemples")
+    sub.add_parser("baseline", help="Marque l'existant comme vu sans analyse ni envoi Discord")
     sub.add_parser("watch", help="Lance la surveillance en continu (idéal dans un pane Herdr)")
     sub.add_parser("once", help="Exécute un seul cycle puis s'arrête")
     sub.add_parser("test-discord", help="Envoie une fausse annonce de test sur Discord")
@@ -227,12 +254,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_console_utf8()
     parser = build_parser()
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)
 
     handlers = {
         "init": cmd_init,
+        "baseline": cmd_baseline,
         "watch": cmd_watch,
         "once": cmd_once,
         "test-discord": cmd_test_discord,

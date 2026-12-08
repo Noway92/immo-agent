@@ -212,6 +212,26 @@ def parse_email_bytes(uid: str, raw_bytes: bytes) -> RawEmail:
     )
 
 
+def build_imap_from_query(domains: list[str]) -> list[str]:
+    """Construit une requête IMAP préfixe `OR FROM ...` pour filtrer côté serveur."""
+    cleaned = [d.strip().lstrip(".") for d in domains if d and d.strip()]
+    if not cleaned:
+        return ["ALL"]
+    if len(cleaned) == 1:
+        return ["FROM", f'"{cleaned[0]}"']
+    # IMAP OR est binaire préfixe : OR (FROM d0) (OR (FROM d1) (FROM d2))
+    args: list[str] = []
+    for d in cleaned[:-1]:
+        args.extend(["OR", "FROM", f'"{d}"'])
+    args.extend(["FROM", f'"{cleaned[-1]}"'])
+    return args
+
+
+def _extract_uid_from_fetch_meta(meta: bytes) -> str:
+    m = re.search(rb"UID\s+(\d+)", meta)
+    return m.group(1).decode("ascii") if m else ""
+
+
 def _imap_since_date(lookback_days: int) -> str:
     # Format IMAP obligatoire en anglais : DD-Mon-YYYY
     months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -226,7 +246,7 @@ class GmailIMAPSource:
         self.cfg = cfg
         self.secrets = secrets
 
-    def _open_connection(self) -> imaplib.IMAP4_SSL:
+    def _open_connection(self, force_readonly: bool = False) -> imaplib.IMAP4_SSL:
         if not self.secrets.gmail_user or not self.secrets.gmail_app_password:
             raise ValueError(
                 "GMAIL_USER et GMAIL_APP_PASSWORD doivent être définis dans .env "
@@ -238,7 +258,8 @@ class GmailIMAPSource:
             mailbox = self.cfg.mailbox
             if " " in mailbox and not (mailbox.startswith('"') and mailbox.endswith('"')):
                 mailbox = f'"{mailbox}"'
-            status, _ = conn.select(mailbox, readonly=not self.cfg.mark_as_read)
+            readonly = True if force_readonly else (not self.cfg.mark_as_read)
+            status, _ = conn.select(mailbox, readonly=readonly)
             if status != "OK":
                 raise RuntimeError(f"Impossible de sélectionner la boîte IMAP '{self.cfg.mailbox}'.")
             return conn
@@ -248,6 +269,47 @@ class GmailIMAPSource:
             except Exception:
                 pass
             raise
+
+    def fetch_all_matching_headers(self, batch_size: int = 200) -> list[tuple[str, str, str, str]]:
+        """Récupère les en-têtes de tous les mails des domaines autorisés (pour `baseline`), sans borne de date."""
+        conn = self._open_connection(force_readonly=True)
+        matched: list[tuple[str, str, str, str]] = []
+        try:
+            query_args = build_imap_from_query(self.cfg.allowed_domains)
+            status, data = conn.uid("SEARCH", None, *query_args)
+            if status != "OK" or not data or not data[0]:
+                return []
+
+            uids = data[0].decode("ascii", errors="ignore").split()
+            for start in range(0, len(uids), batch_size):
+                chunk = uids[start : start + batch_size]
+                uid_set = ",".join(chunk)
+                f_status, f_data = conn.uid(
+                    "FETCH", uid_set, "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID)])"
+                )
+                if f_status != "OK" or not f_data:
+                    continue
+                for item in f_data:
+                    if not isinstance(item, tuple) or len(item) < 2:
+                        continue
+                    meta_bytes, hdr_bytes = item[0], item[1]
+                    if not isinstance(hdr_bytes, (bytes, bytearray)):
+                        continue
+                    uid = _extract_uid_from_fetch_meta(meta_bytes if isinstance(meta_bytes, bytes) else b"")
+                    hdr_msg = email.message_from_bytes(hdr_bytes)
+                    sender = decode_mime_header(hdr_msg.get("From"))
+                    if not sender_matches_domains(sender, self.cfg.allowed_domains):
+                        continue
+                    subject = decode_mime_header(hdr_msg.get("Subject"))
+                    msg_id = (hdr_msg.get("Message-ID") or f"uid:{uid}").strip()
+                    source = detect_source(sender, subject)
+                    matched.append((msg_id, source, sender, subject))
+        finally:
+            try:
+                conn.logout()
+            except Exception:
+                pass
+        return matched
 
     def fetch_recent_emails(self, already_seen_check=None) -> list[RawEmail]:
         conn = self._open_connection()
