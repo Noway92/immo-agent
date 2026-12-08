@@ -132,12 +132,19 @@ class AgentPipeline:
         structured_queue: list[Listing] = []
         if self.cfg.jinka_api.enabled:
             try:
-                jinka_items = self.jinka.fetch_listings()
-                report.direct_listings_fetched += len(jinka_items)
-                structured_queue.extend(jinka_items)
+                jinka_batch = self.jinka.fetch(self.storage)
+                for ev in jinka_batch.events:
+                    self.storage.record_source_event(ev)
+                    if ev.kind in ("error", "blocked", "auth_expired"):
+                        report.errors += 1
+                report.direct_listings_fetched += len(jinka_batch.listings)
+                structured_queue.extend(jinka_batch.listings)
             except Exception as exc:
                 report.errors += 1
                 logger.error("Erreur source Jinka API : %s", exc)
+                self.storage.record_source_event(
+                    SourceEvent(source="jinka", kind="error", message=str(exc))
+                )
 
         if self.cfg.leboncoin_api.enabled:
             try:

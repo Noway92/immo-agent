@@ -15,6 +15,7 @@ from .models import AnalyzedListing, Listing
 from .pipeline import AgentPipeline
 from .sources import get_source_adapter, list_registered_sources
 from .sources.gmail_imap import GmailIMAPSource
+from .sources.jinka_api import JinkaAPISource
 from .sources.leboncoin_api import LeboncoinAPISource
 from .storage import Storage
 
@@ -167,6 +168,21 @@ def cmd_baseline(args: argparse.Namespace) -> int:
             f"Baseline Leboncoin : {len(batch.listings)} annonce(s) récupérées "
             f"({added_lbc} marquées en baseline, 0 envoi Discord)."
         )
+
+    if cfg.jinka_api.enabled:
+        jinka_src = JinkaAPISource(cfg.jinka_api, cfg.secrets)
+        j_batch = jinka_src.fetch(storage, include_seen=True)
+        for ev in j_batch.events:
+            storage.record_source_event(ev)
+            if ev.kind != "ok":
+                print(f"[Jinka {ev.kind}] {ev.message}")
+        added_jinka = sum(
+            1 for item in j_batch.listings if storage.save_raw_listing(item, status="baseline")
+        )
+        print(
+            f"Baseline Jinka : {len(j_batch.listings)} annonce(s) récupérées "
+            f"({added_jinka} marquées en baseline, 0 envoi Discord)."
+        )
     return 0
 
 
@@ -247,6 +263,10 @@ def cmd_test_source(args: argparse.Namespace) -> int:
         if ev.kind in ("blocked", "auth_expired", "error"):
             storage.record_source_event(ev)
         print(f"[événement {ev.source}] {ev.kind} : {ev.message or 'OK'} (items={ev.items_count})")
+
+    raw_keys = getattr(adapter, "last_raw_sample_keys", None)
+    if raw_keys:
+        print(f"Clés brutes de la 1re annonce (valeurs masquées) : {raw_keys}")
 
     limit = max(1, args.limit)
     print(f"\nSource '{adapter.name}' : {len(batch.listings)} annonce(s) normalisée(s) (affichage max {limit}) :")

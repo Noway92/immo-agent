@@ -100,6 +100,7 @@ class GmailSourceConfig:
 class JinkaSourceConfig:
     enabled: bool = False
     api_base_url: str = "https://api.jinka.fr/apiv2"
+    min_interval_seconds: int = 300
 
 
 @dataclass(slots=True)
