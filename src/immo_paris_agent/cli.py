@@ -61,13 +61,17 @@ def cmd_init(args: argparse.Namespace) -> int:
         print(f"Déjà présent : {target_env}")
 
     print("\nProchaines étapes :")
-    print("1. Renseigne .env (Discord + Gmail App Password)")
+    print("1. Renseigne .env (Discord Webhook, Gmail App Password, IDFM_API_KEY, JINKA_ACCESS_TOKEN)")
     print("2. Adapte tes critères dans config.toml")
-    print("3. Teste avec :")
+    print("3. Teste chaque brique :")
     print("   uv run immo-agent test-discord")
     print("   uv run immo-agent test-gmail")
-    print("   uv run immo-agent test-ai")
-    print("4. Lance la veille dans un pane Herdr : uv run immo-agent watch")
+    print("   uv run immo-agent test-commute")
+    print("   uv run immo-agent test-source seloger --include-seen")
+    print("   uv run immo-agent test-source leboncoin")
+    print("   uv run immo-agent test-source jinka")
+    print("4. Marque l'existant comme vu : uv run immo-agent baseline")
+    print("5. Lance la veille dans un pane Herdr : uv run immo-agent watch")
     return 0
 
 

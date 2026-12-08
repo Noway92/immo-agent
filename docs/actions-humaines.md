@@ -8,21 +8,22 @@ Statuts : ✅ fait · ⏳ à faire · 🕓 plus tard (choisi par l'utilisateur).
 
 - ✅ Mot de passe d'application Gmail, `GMAIL_USER` et `GMAIL_APP_PASSWORD` dans `.env`.
 - ✅ Webhook Discord principal (`DISCORD_WEBHOOK_URL`) et salon secondaire `annonce-secondaire` (`DISCORD_SECONDARY_WEBHOOK_URL`).
-- ✅ Clé IDFM PRIM (`IDFM_API_KEY`) pour les temps de trajet.
+- ✅ Clé IDFM PRIM (`IDFM_API_KEY`) pour les temps de trajet à 10h00.
 - ✅ Alerte SeLoger sur Paris (les mails arrivent déjà).
-- ✅ URL de recherche Leboncoin fournie (à mettre dans `config.toml`, voir le plan).
-- ✅ Choix « Paris uniquement » : aucune alerte de banlieue à créer.
+- ✅ URL de recherche Leboncoin intégrée dans `config.toml` (`enabled = true`).
+- ✅ Jeton Jinka (`LA_API_TOKEN` récupéré dans les cookies) renseigné dans `.env` (`JINKA_ACCESS_TOKEN`).
+- ✅ Choix « Paris uniquement » : `search.paris_only = true` activé dans `config.toml`.
 - ✅ Budget GitHub à 0 $ : non retenu, pas nécessaire.
 
-## À faire pour vérifier Jinka en réel
+## À faire avant ou après lancement
 
-- ⏳ **Jinka : créer une alerte et récupérer le jeton.** Bloquant pour tester Jinka (tâche T4) ; le reste du projet n'en dépend pas. Étapes détaillées plus bas.
+- *(Aucune action bloquante restante pour lancer la veille !)*
 
 ## Plus tard
 
-- 🕓 **Compléter `[applicants]` dans `config.toml`** avec ton pote : prénoms, situation, revenus, garants, date d'entrée. Tant que les crochets restent, les cartes Discord affichent « brouillon indisponible » au lieu d'un message prêt à envoyer.
+- 🕓 **Compléter `[applicants]` dans `config.toml`** avec ton pote : prénoms, situation, revenus, garants, date d'entrée. Tant que les crochets restent, les cartes Discord affichent « Brouillon indisponible » au lieu d'un message prêt à envoyer.
 - 🕓 **Ajouter ton pote au salon Discord** (et à l'alerte SeLoger si vous voulez les mêmes mails).
-- 🕓 **Gens de Confiance : créer une recherche enregistrée avec alerte e-mail** (location, Paris, 1 500 à 2 500 €, mêmes critères). C'est gratuit d'après leur blog. Seul le « pack locataire prioritaire » (annonces 72 h avant leur mise en ligne publique) est payant et optionnel ; son prix n'a pas été vérifié.
+- 🕓 **Gens de Confiance (mis à plus tard)** : créer une recherche enregistrée avec alerte e-mail (location, Paris, 1 500 à 2 500 €, mêmes critères), puis passer `gensdeconfiance = 48` dans `[health.silence_hours]` de `config.toml` (actuellement à `0` pour éviter toute fausse alerte de silence). Le « pack locataire prioritaire » (annonces 72 h avant mise en ligne publique) est optionnel et payant.
 - 🕓 **DossierFacile commun et Visale**, avec ton pote.
 - 🕓 **Essai MoteurImmo de 10 jours** pour comparer la complétude des alertes (optionnel).
 - 🕓 **Après le premier lancement réel** : laisser `uv run immo-agent watch` tourner dans un pane Herdr (PC allumé) et regarder Discord pendant 24 h.
