@@ -49,6 +49,11 @@ def _truncate(text: str, limit: int) -> str:
 def build_discord_payload(listing: AnalyzedListing, cfg: AppConfig) -> dict[str, Any]:
     """Construit le payload JSON (Embed + mention contrôlée) pour Discord."""
     source_label = _SOURCE_LABELS.get(listing.source.lower(), listing.source.capitalize())
+    if listing.source_label and listing.source_label.lower() != source_label.lower():
+        badge = f"{source_label} · {listing.source_label}"
+    else:
+        badge = source_label
+
     facts: list[str] = []
     if listing.price is not None:
         facts.append(f"**{listing.price} €/mois**")
@@ -93,8 +98,15 @@ def build_discord_payload(listing: AnalyzedListing, cfg: AppConfig) -> dict[str,
 
     if listing.commutes:
         commute_lines: list[str] = []
+        limit_min = cfg.commute.limit_minutes
+        reject_min = cfg.commute.reject_minutes
         for c in listing.commutes:
-            status = "OK" if c.within_limit else "TROP LOIN"
+            if c.duration_minutes > reject_min:
+                status = "TROP LOIN"
+            elif c.duration_minutes > limit_min:
+                status = "TRAJET LIMITE"
+            else:
+                status = "OK"
             via = f" ({' -> '.join(c.lines)})" if c.lines else ""
             commute_lines.append(f"- **{c.destination_name}** : {c.duration_minutes} min{via} [{status}]")
         fields.append(
@@ -104,6 +116,16 @@ def build_discord_payload(listing: AnalyzedListing, cfg: AppConfig) -> dict[str,
                 "inline": False,
             }
         )
+
+    if listing.needs_check:
+        fields.append(
+            {
+                "name": "À vérifier",
+                "value": _truncate("\n".join(f"? {item}" for item in listing.needs_check), 1024),
+                "inline": False,
+            }
+        )
+
     if listing.pros:
         fields.append(
             {
@@ -120,8 +142,16 @@ def build_discord_payload(listing: AnalyzedListing, cfg: AppConfig) -> dict[str,
                 "inline": False,
             }
         )
-    if listing.draft_message:
-        # Bloc de code pour un copier-coller en un tap sur mobile Discord
+
+    if cfg.applicants.has_placeholders:
+        fields.append(
+            {
+                "name": "Message de candidature",
+                "value": "Brouillon indisponible — complète la section `[applicants]` dans `config.toml` avec ton pote.",
+                "inline": False,
+            }
+        )
+    elif listing.draft_message:
         safe_msg = listing.draft_message.replace("```", "'''")
         fields.append(
             {
@@ -132,11 +162,11 @@ def build_discord_payload(listing: AnalyzedListing, cfg: AppConfig) -> dict[str,
         )
 
     embed: dict[str, Any] = {
-        "title": _truncate(f"[{source_label}] {listing.title}", 256),
+        "title": _truncate(f"[{badge}] {listing.title}", 256),
         "description": _truncate("\n".join(desc_lines), 4096),
         "color": _score_color(listing.score),
         "fields": fields,
-        "footer": {"text": f"immo-paris-agent • Source : {source_label}"},
+        "footer": {"text": f"immo-paris-agent • Source : {badge}"},
     }
     if listing.url.startswith(("http://", "https://")):
         embed["url"] = listing.url
@@ -169,29 +199,45 @@ def build_discord_payload(listing: AnalyzedListing, cfg: AppConfig) -> dict[str,
 
 
 class DiscordNotifier:
-    """Envoie les annonces sur Discord (via Bot REST API v10 ou via Webhook)."""
+    """Envoie les annonces et alertes de santé sur Discord (via Bot REST API v10 ou Webhook)."""
 
     def __init__(self, cfg: AppConfig) -> None:
         self.cfg = cfg
 
-    def route_target(self, score: int) -> str | None:
-        """Retourne 'primary', 'secondary' ou None selon le score."""
+    def route_target(self, score_or_listing: int | AnalyzedListing) -> str | None:
+        """Retourne 'primary', 'secondary' ou None selon la note et la présence d'éléments à vérifier."""
+        if isinstance(score_or_listing, AnalyzedListing):
+            score = score_or_listing.score
+            has_needs_check = bool(score_or_listing.needs_check)
+        else:
+            score = int(score_or_listing)
+            has_needs_check = False
+
         if score >= self.cfg.discord.min_score_primary:
             return "primary"
-        if (
-            score >= self.cfg.discord.min_score_secondary
-            and self.cfg.secrets.has_discord_secondary
-        ):
-            return "secondary"
+        if score >= self.cfg.discord.min_score_secondary:
+            if self.cfg.secrets.has_discord_secondary:
+                return "secondary"
+            if has_needs_check:
+                return "primary"
         return None
 
     def send_listing(self, listing: AnalyzedListing, force_primary: bool = False) -> str | None:
-        target = "primary" if force_primary else self.route_target(listing.score)
+        target = "primary" if force_primary else self.route_target(listing)
         if target is None:
             return None
         payload = build_discord_payload(listing, self.cfg)
         self._post(target, payload)
         return target
+
+    def send_alert(self, message: str) -> None:
+        """Envoie une alerte de surveillance préfixée ⚠️ sur le canal principal."""
+        text = message if message.startswith("⚠️") else f"⚠️ {message}"
+        payload = {
+            "content": _truncate(text, 1950),
+            "allowed_mentions": {"parse": []},
+        }
+        self._post("primary", payload)
 
     def _post(self, target: str, payload: dict[str, Any]) -> None:
         secrets = self.cfg.secrets
@@ -216,7 +262,7 @@ class DiscordNotifier:
             )
 
         with httpx.Client(timeout=20.0) as client:
-            for attempt in range(3):
+            for _attempt in range(3):
                 resp = client.post(url, headers=headers, json=payload)
                 if resp.status_code == 429:
                     retry_after = float(resp.json().get("retry_after", 2.0))

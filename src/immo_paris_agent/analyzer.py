@@ -14,7 +14,7 @@ from .models import AnalyzedListing, Listing, RawEmail
 
 logger = logging.getLogger(__name__)
 
-_PRICE_RE = re.compile(r"(\d[\d\s\u202f]{2,5})\s*€")
+_PRICE_RE = re.compile(r"(\d[\d\s\u202f\xa0]{2,5})\s*€")
 _SURFACE_RE = re.compile(r"(\d{2,3}(?:[.,]\d)?)\s*m[²2]", re.IGNORECASE)
 _ZIP_RE = re.compile(r"\b(75\d{3}|92\d{3}|93\d{3}|94\d{3})\b")
 
@@ -28,12 +28,26 @@ def _build_criteria_block(cfg: AppConfig) -> str:
     if cfg.commute.destinations:
         dest_lines = "\n".join(f"  * {d.name} ({d.address})" for d in cfg.commute.destinations)
         commute_block = (
-            f"- Trajets en transports en commun (max {cfg.commute.max_minutes} min chacun) :\n"
+            f"- Trajets en transports en commun (seuil confortable {cfg.commute.limit_minutes} min, "
+            f"rejet > {cfg.commute.reject_minutes} min) :\n"
             f"{dest_lines}\n"
         )
+    applicants_block = (
+        "PROFIL DES CANDIDATS : non renseigné pour l'instant -> laisse `draft_message` vide (\"\").\n"
+        if a.has_placeholders
+        else (
+            f"PROFIL DES CANDIDATS (pour le message de candidature) :\n"
+            f"- Prénoms : {a.names}\n"
+            f"- Situation : {a.situation}\n"
+            f"- Revenus : {a.combined_income}\n"
+            f"- Garants : {a.guarantors}\n"
+            f"- Date d'entrée : {a.move_in_date}\n"
+            f"- Lien DossierFacile : {a.dossier_facile_url or '(non fourni)'}\n"
+        )
+    )
     return (
         f"CRITÈRES DE RECHERCHE :\n"
-        f"- Zone principale : {s.city}\n"
+        f"- Zone principale : {s.city} ({'Paris intra-muros uniquement (75)' if s.paris_only else 'Paris et banlieue'})\n"
         f"- Secteurs visés : {areas}\n"
         f"- Budget (CC, pour les 2) : entre {s.budget_min} € et {s.budget_max} €/mois\n"
         f"- Surface minimum : {surface_line}\n"
@@ -43,40 +57,37 @@ def _build_criteria_block(cfg: AppConfig) -> str:
         f"- Colocation à deux requise : {'oui' if s.colocation_required else 'non'}\n"
         f"{commute_block}"
         f"- Préférences supplémentaires :\n{s.extra_preferences.strip() or '(aucune)'}\n\n"
-        f"PROFIL DES CANDIDATS (pour le message de candidature) :\n"
-        f"- Prénoms : {a.names}\n"
-        f"- Situation : {a.situation}\n"
-        f"- Revenus : {a.combined_income}\n"
-        f"- Garants : {a.guarantors}\n"
-        f"- Date d'entrée : {a.move_in_date}\n"
-        f"- Lien DossierFacile : {a.dossier_facile_url or '(non fourni)'}\n"
+        f"{applicants_block}"
     )
 
 
 def _build_email_prompt(cfg: AppConfig, mail: RawEmail) -> str:
     urls_text = "\n".join(f"- {u}" for u in mail.candidate_urls) or "(aucune URL extraite)"
-    tone_note = (
-        "Ton chaleureux, humain, poli et personnalisé (très important sur Gens de Confiance : "
-        "évite tout style robotique ou copié-collé)."
-        if mail.source == "gensdeconfiance"
-        else "Ton clair, concis, sérieux et rassurant pour une agence ou un propriétaire parisien."
+    draft_rule = (
+        '- Laisse `draft_message` à "" (les infos candidats ne sont pas encore renseignées).'
+        if cfg.applicants.has_placeholders
+        else (
+            "- Rédige un `draft_message` court (4 à 6 lignes) en français prêt à envoyer. "
+            + (
+                "Ton chaleureux et humain (Gens de Confiance)."
+                if mail.source == "gensdeconfiance"
+                else "Ton clair, concis et rassurant pour une agence ou un propriétaire parisien."
+            )
+        )
     )
     return (
         "Tu es un assistant expert de la recherche locative à Paris.\n"
         "Analyse cet e-mail d'alerte immobilière et extrais TOUTES les annonces de logement qu'il contient.\n"
-        "Si l'e-mail n'est PAS une annonce de logement (ex: newsletter promo, confirmation de compte, "
-        "message marketing sans bien concret), renvoie {\"listings\": []}.\n\n"
+        "Si l'e-mail n'est PAS une annonce de logement (newsletter promo, confirmation de compte), "
+        'renvoie {"listings": []}.\n\n'
         f"{_build_criteria_block(cfg)}\n"
         "CONSIGNES D'ANALYSE :\n"
-        "- Vérifie attentivement s'il y a 2 VRAIES chambres indépendantes (méfie-toi des 'doubles séjours' "
-        "sans porte, chambres en enfilade, studios, T2, ou colocations d'une seule chambre dans un appart existant).\n"
-        "- Vérifie si la colocation est acceptée ou refusée, et si c'est un bail longue durée (écarte/pénalise "
-        "les baux mobilité, saisonniers ou étudiants 9 mois si longue durée requise).\n"
-        "- Donne un score entier de 0 à 10 (8-10 = pépite qui coche tout, 6-7 = bon candidat à visiter, "
-        "4-5 = limite / infos manquantes à vérifier, 0-3 = hors critères, trop cher, 1 seule chambre ou arnaque).\n"
-        f"- Rédige un `draft_message` court (4 à 6 lignes) en français prêt à envoyer pour cette annonce précise. {tone_note}\n"
+        "- Vérifie s'il y a 2 VRAIES chambres indépendantes (méfie-toi des doubles séjours sans porte, "
+        "chambres en enfilade, ou location d'une seule chambre en coloc existante).\n"
+        "- Donne un score entier de 0 à 10.\n"
+        f"{draft_rule}\n"
         "- Choisis la meilleure URL d'annonce parmi les URLs candidates fournies (ne l'invente jamais).\n\n"
-        "RÉPONDS UNIQUEMENT avec un objet JSON valide respectant EXACTEMENT ce schéma (sans texte autour) :\n"
+        "RÉPONDS UNIQUEMENT avec un objet JSON valide (sans texte autour) :\n"
         "{\n"
         '  "listings": [\n'
         "    {\n"
@@ -92,9 +103,9 @@ def _build_email_prompt(cfg: AppConfig, mail: RawEmail) -> str:
         '      "colocation_ok": "oui | non | a_verifier | inconnu",\n'
         '      "score": 8,\n'
         '      "summary": "Résumé concis en 1-2 phrases.",\n'
-        '      "pros": ["point fort 1", "point fort 2"],\n'
-        '      "red_flags": ["point de vigilance éventuel"],\n'
-        '      "draft_message": "Bonjour, ..."\n'
+        '      "pros": ["point fort 1"],\n'
+        '      "red_flags": ["point de vigilance"],\n'
+        '      "draft_message": ""\n'
         "    }\n"
         "  ]\n"
         "}\n\n"
@@ -107,42 +118,56 @@ def _build_email_prompt(cfg: AppConfig, mail: RawEmail) -> str:
     )
 
 
-def _build_listing_prompt(cfg: AppConfig, listing: Listing) -> str:
+def _build_batch_scoring_prompt(cfg: AppConfig, listings: list[Listing]) -> str:
+    draft_rule = (
+        '- Laisse `draft_message` à "" pour chaque annonce (profil candidats non renseigné).'
+        if cfg.applicants.has_placeholders
+        else "- Rédige un `draft_message` court (4 à 6 lignes) en français adapté au site et à l'annonce."
+    )
+    items_payload = [
+        {
+            "index": idx,
+            "site": item.site,
+            "source_label": item.source_label,
+            "title": item.title,
+            "price": item.price,
+            "surface": item.surface,
+            "rooms": item.rooms,
+            "bedrooms": item.bedrooms,
+            "zipcode": item.zipcode,
+            "city": item.city,
+            "neighborhood": item.neighborhood,
+            "furnished": item.furnished,
+            "description": item.description[:2500],
+        }
+        for idx, item in enumerate(listings)
+    ]
     return (
         "Tu es un assistant expert de la recherche locative à Paris.\n"
-        "Analyse cette annonce de location par rapport aux critères ci-dessous.\n\n"
+        "Les annonces ci-dessous ont DÉJÀ été extraites et pré-filtrées par des règles dures.\n"
+        "Ta mission est UNIQUEMENT de les NOTER (0 à 10), évaluer les 2 vraies chambres et la colocation, "
+        "résumer points forts / points de vigilance, et rédiger un brouillon si demandé.\n"
+        "Ne modifie pas les faits structurés fournis ; renvoie EXACTEMENT une entrée par `index` reçu.\n\n"
         f"{_build_criteria_block(cfg)}\n"
-        "RÉPONDS UNIQUEMENT avec un objet JSON valide respectant EXACTEMENT ce schéma (sans texte autour) :\n"
+        f"{draft_rule}\n\n"
+        "RÉPONDS UNIQUEMENT avec un objet JSON valide respectant exactement ce schéma :\n"
         "{\n"
-        '  "listings": [\n'
+        '  "results": [\n'
         "    {\n"
-        '      "title": "string",\n'
-        '      "url": "string",\n'
-        '      "price": 2100,\n'
-        '      "surface": 58.0,\n'
-        '      "rooms": 3,\n'
-        '      "bedrooms": 2,\n'
-        '      "zipcode": "75011",\n'
-        '      "neighborhood": "string ou null",\n'
+        '      "index": 0,\n'
+        '      "neighborhood": "quartier si déductible sinon null",\n'
         '      "two_real_bedrooms": "oui | non | a_verifier | inconnu",\n'
         '      "colocation_ok": "oui | non | a_verifier | inconnu",\n'
         '      "score": 8,\n'
         '      "summary": "Résumé concis en 1-2 phrases.",\n'
         '      "pros": ["point fort 1"],\n'
         '      "red_flags": ["point de vigilance"],\n'
-        '      "draft_message": "Bonjour, ..."\n'
+        '      "draft_message": ""\n'
         "    }\n"
         "  ]\n"
         "}\n\n"
-        f"--- ANNONCE ({listing.source}) ---\n"
-        f"Titre : {listing.title}\n"
-        f"URL : {listing.url}\n"
-        f"Loyer : {listing.price} €\n"
-        f"Surface : {listing.surface} m²\n"
-        f"Pièces : {listing.rooms} | Chambres : {listing.bedrooms}\n"
-        f"Ville / CP : {listing.city} {listing.zipcode}\n"
-        f"Meublé : {listing.furnished}\n"
-        f"Description :\n{listing.description[:6000]}\n"
+        f"--- ANNONCES ({len(listings)}) ---\n"
+        f"{json.dumps(items_payload, ensure_ascii=False, indent=2)}\n"
     )
 
 
@@ -152,7 +177,6 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
     if not text:
         raise ValueError("Réponse LLM vide.")
 
-    # Retire d'éventuelles fences ```json ... ```
     fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
     if fence_match:
         text = fence_match.group(1).strip()
@@ -164,7 +188,6 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
     except json.JSONDecodeError:
         pass
 
-    # Recherche du premier objet JSON équilibré
     start = text.find("{")
     if start == -1:
         raise ValueError(f"Aucun objet JSON trouvé dans la réponse : {text[:200]}")
@@ -275,6 +298,7 @@ def _parse_analyzed_listings(
     payload: dict[str, Any],
     default_source: str,
     fallback_url: str = "",
+    suppress_draft: bool = False,
 ) -> list[AnalyzedListing]:
     items = payload.get("listings")
     if not isinstance(items, list):
@@ -289,6 +313,7 @@ def _parse_analyzed_listings(
             continue
         score = _coerce_int(item.get("score"))
         score = max(0, min(10, score if score is not None else 5))
+        draft = "" if suppress_draft else str(item.get("draft_message") or "").strip()
         results.append(
             AnalyzedListing(
                 source=default_source,
@@ -306,47 +331,157 @@ def _parse_analyzed_listings(
                 summary=str(item.get("summary") or "").strip(),
                 pros=_coerce_str_list(item.get("pros")),
                 red_flags=_coerce_str_list(item.get("red_flags")),
-                draft_message=str(item.get("draft_message") or "").strip(),
+                draft_message=draft,
             )
         )
     return results
 
 
+def _merge_scoring_result(
+    listing: Listing,
+    scored: dict[str, Any],
+    suppress_draft: bool,
+) -> AnalyzedListing:
+    """Fusionne la notation IA SANS jamais écraser les champs structurés issus de l'adaptateur."""
+    score = _coerce_int(scored.get("score"))
+    score = max(0, min(10, score if score is not None else 5))
+    llm_neighborhood = str(scored.get("neighborhood") or "").strip() or None
+    draft = "" if suppress_draft else str(scored.get("draft_message") or "").strip()
+
+    return AnalyzedListing(
+        source=listing.site,
+        site_id=listing.site_id,
+        source_label=listing.source_label,
+        title=listing.title,
+        url=listing.url,
+        price=listing.price,
+        surface=listing.surface,
+        rooms=listing.rooms,
+        bedrooms=listing.bedrooms,
+        zipcode=listing.zipcode,
+        neighborhood=listing.neighborhood or llm_neighborhood or listing.city,
+        two_real_bedrooms=_normalize_flag(scored.get("two_real_bedrooms")),
+        colocation_ok=_normalize_flag(scored.get("colocation_ok")),
+        score=score,
+        summary=str(scored.get("summary") or "").strip(),
+        pros=_coerce_str_list(scored.get("pros")),
+        red_flags=_coerce_str_list(scored.get("red_flags")),
+        draft_message=draft,
+    )
+
+
 class ListingAnalyzer:
-    """Analyse et note les annonces via OpenCode (GitHub Copilot), Gemini, OpenAI ou heuristique."""
+    """Note les annonces en lots (OpenCode / GitHub Copilot, Gemini, OpenAI ou heuristique)."""
 
     def __init__(self, cfg: AppConfig) -> None:
         self.cfg = cfg
+        self.last_ai_calls: int = 0
 
     def analyze_email(self, mail: RawEmail) -> list[AnalyzedListing]:
+        """Chemin IA de secours pour les expéditeurs sans adaptateur structuré (ex. GDC)."""
+        self.last_ai_calls = 0
         if self.cfg.ai.backend == "none":
             return self._heuristic_from_email(mail)
         prompt = _build_email_prompt(self.cfg, mail)
         try:
+            self.last_ai_calls = 1
             raw = self._call_llm(prompt)
             data = extract_json_object(raw)
             fallback_url = mail.candidate_urls[0] if mail.candidate_urls else ""
-            return _parse_analyzed_listings(data, default_source=mail.source, fallback_url=fallback_url)
+            return _parse_analyzed_listings(
+                data,
+                default_source=mail.source,
+                fallback_url=fallback_url,
+                suppress_draft=self.cfg.applicants.has_placeholders,
+            )
         except Exception as exc:
             logger.error("Erreur d'analyse IA sur l'e-mail '%s' : %s — bascule heuristique.", mail.subject, exc)
             return self._heuristic_from_email(mail)
 
     def analyze_listing(self, listing: Listing) -> AnalyzedListing:
+        """Note une seule annonce structurée sans écraser ses champs factuels."""
+        self.last_ai_calls = 0
         if self.cfg.ai.backend == "none":
             return self._heuristic_from_listing(listing)
-        prompt = _build_listing_prompt(self.cfg, listing)
+        prompt = _build_batch_scoring_prompt(self.cfg, [listing])
         try:
+            self.last_ai_calls = 1
             raw = self._call_llm(prompt)
             data = extract_json_object(raw)
-            parsed = _parse_analyzed_listings(data, default_source=listing.source, fallback_url=listing.url)
-            if parsed:
-                result = parsed[0]
-                if not result.url:
-                    result.url = listing.url
-                return result
+            items = data.get("results") or data.get("listings")
+            if isinstance(items, list) and items and isinstance(items[0], dict):
+                return _merge_scoring_result(
+                    listing,
+                    items[0],
+                    suppress_draft=self.cfg.applicants.has_placeholders,
+                )
         except Exception as exc:
             logger.error("Erreur d'analyse IA sur l'annonce '%s' : %s — bascule heuristique.", listing.title, exc)
         return self._heuristic_from_listing(listing)
+
+    def analyze_listings_batch(self, listings: list[Listing]) -> list[AnalyzedListing]:
+        """Note les annonces par lots de `ai.batch_size` (défaut 5) avec reprise unitaire si un lot échoue."""
+        self.last_ai_calls = 0
+        if not listings:
+            return []
+        if self.cfg.ai.backend == "none":
+            return [self._heuristic_from_listing(item) for item in listings]
+
+        batch_size = max(1, self.cfg.ai.batch_size)
+        results: list[AnalyzedListing] = []
+        total_calls = 0
+
+        for start in range(0, len(listings), batch_size):
+            chunk = listings[start : start + batch_size]
+            if len(chunk) == 1:
+                results.append(self.analyze_listing(chunk[0]))
+                total_calls += self.last_ai_calls
+                continue
+
+            prompt = _build_batch_scoring_prompt(self.cfg, chunk)
+            try:
+                total_calls += 1
+                raw = self._call_llm(prompt)
+                data = extract_json_object(raw)
+                items = data.get("results") or data.get("listings")
+                if not isinstance(items, list):
+                    raise ValueError("Clé 'results' absente ou invalide dans la réponse de lot.")
+
+                by_index: dict[int, dict[str, Any]] = {}
+                for pos, entry in enumerate(items):
+                    if not isinstance(entry, dict):
+                        continue
+                    idx_val = _coerce_int(entry.get("index"))
+                    if idx_val is None:
+                        idx_val = pos
+                    if 0 <= idx_val < len(chunk) and idx_val not in by_index:
+                        by_index[idx_val] = entry
+
+                if len(by_index) != len(chunk):
+                    raise ValueError(
+                        f"Réponse de lot incomplète ({len(by_index)}/{len(chunk)} annonces)."
+                    )
+
+                for idx, item in enumerate(chunk):
+                    results.append(
+                        _merge_scoring_result(
+                            item,
+                            by_index[idx],
+                            suppress_draft=self.cfg.applicants.has_placeholders,
+                        )
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Lot IA de %d annonces échoué (%s) — reprise annonce par annonce.",
+                    len(chunk),
+                    exc,
+                )
+                for item in chunk:
+                    results.append(self.analyze_listing(item))
+                    total_calls += self.last_ai_calls
+
+        self.last_ai_calls = total_calls
+        return results
 
     def _call_llm(self, prompt: str) -> str:
         backend = self.cfg.ai.backend.lower()
@@ -460,6 +595,7 @@ class ListingAnalyzer:
         url = mail.candidate_urls[0] if mail.candidate_urls else ""
 
         score = self._heuristic_score(price, surface, zipcode, text)
+        draft = "" if self.cfg.applicants.has_placeholders else self._default_draft_message(mail.source)
         return [
             AnalyzedListing(
                 source=mail.source,
@@ -470,13 +606,14 @@ class ListingAnalyzer:
                 zipcode=zipcode,
                 score=score,
                 summary="Extraction heuristique (sans IA). Vérifie l'annonce directement via le lien.",
-                draft_message=self._default_draft_message(mail.source),
+                draft_message=draft,
             )
         ]
 
     def _heuristic_from_listing(self, listing: Listing) -> AnalyzedListing:
         text = f"{listing.title}\n{listing.description}"
         score = self._heuristic_score(listing.price, listing.surface, listing.zipcode, text)
+        draft = "" if self.cfg.applicants.has_placeholders else self._default_draft_message(listing.site)
         return AnalyzedListing(
             source=listing.site,
             site_id=listing.site_id,
@@ -491,7 +628,7 @@ class ListingAnalyzer:
             neighborhood=listing.neighborhood or listing.city,
             score=score,
             summary="Extraction heuristique (sans IA).",
-            draft_message=self._default_draft_message(listing.site),
+            draft_message=draft,
         )
 
     def _heuristic_score(
@@ -502,7 +639,7 @@ class ListingAnalyzer:
         if price is not None:
             if price > self.cfg.search.budget_max * 1.1:
                 score -= 3
-            elif price < self.cfg.search.budget_min * 0.8:
+            elif price < self.cfg.search.budget_min * 0.9:
                 score -= 1
             elif self.cfg.search.budget_min <= price <= self.cfg.search.budget_max:
                 score += 1

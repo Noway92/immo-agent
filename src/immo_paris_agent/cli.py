@@ -213,7 +213,12 @@ def cmd_test_commute(args: argparse.Namespace) -> int:
         print("Aucun itinéraire trouvé.")
         return 1
     for c in commutes:
-        status = "OK" if c.within_limit else f"> {cfg.commute.max_minutes} min"
+        if c.duration_minutes > cfg.commute.reject_minutes:
+            status = f"REJET (> {cfg.commute.reject_minutes} min)"
+        elif c.duration_minutes > cfg.commute.limit_minutes:
+            status = f"LIMITE ({cfg.commute.limit_minutes}-{cfg.commute.reject_minutes} min)"
+        else:
+            status = "OK"
         via = f" ({' -> '.join(c.lines)})" if c.lines else ""
         print(f"  - {c.destination_name} : {c.duration_minutes} min{via} [{status}]")
     return 0

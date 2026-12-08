@@ -3,8 +3,12 @@
 
 [search]
 city = "Paris"
-# Arrondissements ou communes visées (utilisé par l'IA pour noter la pertinence)
-target_areas = ["75011", "75010", "75012", "75015", "75017", "75018", "75019", "75020"]
+paris_only = true              # Rejette les codes postaux connus hors 75xxx
+# Arrondissements visés
+target_areas = [
+    "75001", "75002", "75003", "75004", "75005", "75006", "75007", "75008", "75009", "75010",
+    "75011", "75012", "75013", "75014", "75015", "75016", "75017", "75018", "75019", "75020",
+]
 budget_min = 1500              # Loyer min charges comprises (€/mois)
 budget_max = 2500              # Loyer max charges comprises (€/mois) pour les deux
 surface_min = 0                # Surface min (m², 0 = pas de minimum)
@@ -22,10 +26,10 @@ extra_preferences = """
 enabled = true
 # "auto" utilise GOOGLE_MAPS_API_KEY si présent, sinon IDFM_API_KEY (gratuit sans CB sur prim.iledefrance-mobilites.fr)
 provider = "auto"
-max_minutes = 60
+limit_minutes = 60
+reject_minutes = 70
 departure_hour = 10
 departure_minute = 0
-reject_over_max = false
 
 [[commute.destinations]]
 name = "Destination 1"
@@ -51,6 +55,7 @@ dossier_facile_url = ""        # Optionnel : lien de votre DossierFacile commun
 [polling]
 interval_seconds = 120         # Fréquence de vérification en mode `watch` (2 min par défaut)
 database_path = "data/immo.db"
+max_cards_per_cycle = 10       # Plafond anti-flood par cycle
 
 [sources.gmail]
 enabled = true
@@ -89,10 +94,11 @@ min_interval_seconds = 600     # >= 10 min recommandé pour éviter les blocages
 # - "openai"   : OpenAI ou toute API compatible (Mistral, Ollama local, etc.)
 # - "none"     : pas d'IA, transfert brut des annonces vers Discord
 backend = "opencode"
-model = "github-copilot/gpt-6-luna"
+model = "github-copilot/gpt-6-luna#low"
 # Utilisé uniquement si backend = "openai" (ex: "http://localhost:11434/v1" pour Ollama)
 openai_base_url = "https://api.openai.com/v1"
 timeout_seconds = 90
+batch_size = 5
 
 [discord]
 # Score IA minimum (0 à 10) pour poster dans le salon principal (DISCORD_WEBHOOK_URL)

@@ -11,8 +11,9 @@ from dotenv import load_dotenv
 @dataclass(slots=True)
 class SearchConfig:
     city: str = "Paris"
+    paris_only: bool = True
     target_areas: list[str] = field(
-        default_factory=lambda: ["75014", "75015", "75013", "75006", "75005", "92120", "92240", "92170", "92320", "92130"]
+        default_factory=lambda: [f"750{i:02d}" for i in range(1, 21)]
     )
     budget_min: int = 1500
     budget_max: int = 2500
@@ -36,10 +37,10 @@ class CommuteDestination:
 class CommuteConfig:
     enabled: bool = True
     provider: str = "auto"  # "auto" | "google" | "idfm" | "none"
-    max_minutes: int = 60
+    limit_minutes: int = 60
+    reject_minutes: int = 70
     departure_hour: int = 10
     departure_minute: int = 0
-    reject_over_max: bool = False
     destinations: list[CommuteDestination] = field(default_factory=list)
 
 
@@ -52,11 +53,17 @@ class ApplicantsConfig:
     move_in_date: str = "Dès que possible"
     dossier_facile_url: str = ""
 
+    @property
+    def has_placeholders(self) -> bool:
+        fields = (self.names, self.situation, self.combined_income, self.guarantors, self.move_in_date)
+        return any("[" in f and "]" in f for f in fields)
+
 
 @dataclass(slots=True)
 class PollingConfig:
     interval_seconds: int = 120
     database_path: str = "data/immo.db"
+    max_cards_per_cycle: int = 10
 
 
 @dataclass(slots=True)
@@ -96,9 +103,10 @@ class LeboncoinSourceConfig:
 @dataclass(slots=True)
 class AIConfig:
     backend: str = "opencode"  # "opencode" | "gemini" | "openai" | "none"
-    model: str = "github-copilot/gpt-6-luna"
+    model: str = "github-copilot/gpt-6-luna#low"
     openai_base_url: str = "https://api.openai.com/v1"
     timeout_seconds: int = 90
+    batch_size: int = 5
 
 
 @dataclass(slots=True)
@@ -199,7 +207,9 @@ def load_config(config_path: str | Path = "config.toml", env_path: str | Path | 
         idfm_api_key=os.getenv("IDFM_API_KEY", "").strip(),
     )
 
-    commute_raw = raw.get("commute") or {}
+    commute_raw = dict(raw.get("commute") or {})
+    if "max_minutes" in commute_raw and "limit_minutes" not in commute_raw:
+        commute_raw["limit_minutes"] = commute_raw["max_minutes"]
     raw_dests = commute_raw.get("destinations") or []
     dests = [
         _merge_dataclass(CommuteDestination, d)

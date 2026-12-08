@@ -49,7 +49,7 @@ def test_parse_google_routes_response():
             }
         ]
     }
-    info = parse_google_routes_response(payload, "Technopôle Bouygues", max_minutes=60)
+    info = parse_google_routes_response(payload, "Technopôle Bouygues", limit_minutes=60)
     assert info is not None
     assert info.duration_minutes == 37
     assert info.lines == ["13", "T6"]
@@ -79,7 +79,7 @@ def test_parse_idfm_journeys_response():
             },
         ]
     }
-    info = parse_idfm_journeys_response(payload, "Jardin du Luxembourg", max_minutes=60)
+    info = parse_idfm_journeys_response(payload, "Jardin du Luxembourg", limit_minutes=60)
     assert info is not None
     assert info.duration_minutes == 30
     assert info.lines == ["Métro 4"]
@@ -92,8 +92,8 @@ def test_commute_penalizes_over_max_and_renders_in_discord(tmp_path: Path):
         commute=CommuteConfig(
             enabled=True,
             provider="google",
-            max_minutes=60,
-            reject_over_max=False,
+            limit_minutes=60,
+            reject_minutes=70,
             destinations=[
                 CommuteDestination(name="Jardin du Luxembourg", address="Jardin du Luxembourg, 75006 Paris"),
                 CommuteDestination(name="Technopôle Bouygues", address="13 Avenue du Maréchal Juin, 92360 Meudon"),
@@ -105,7 +105,7 @@ def test_commute_penalizes_over_max_and_renders_in_discord(tmp_path: Path):
     calc.compute_for_origin = MagicMock(
         return_value=[
             CommuteInfo("Jardin du Luxembourg", 25, ["4"], True, "google"),
-            CommuteInfo("Technopôle Bouygues", 72, ["4", "13", "T6"], False, "google"),
+            CommuteInfo("Technopôle Bouygues", 65, ["4", "13", "T6"], False, "google"),
         ]
     )
     listing = AnalyzedListing(
@@ -116,12 +116,12 @@ def test_commute_penalizes_over_max_and_renders_in_discord(tmp_path: Path):
         zipcode="75018",
         score=8,
     )
-    calc.enrich_listing(listing)
-    assert listing.score == 5  # 8 - 3
-    assert any("72 min" in rf for rf in listing.red_flags)
+    ev = calc.enrich_listing(listing)
+    assert ev.rejected is False
+    assert any("trajet limite" in rf for rf in listing.red_flags)
 
     embed = build_discord_payload(listing, cfg)["embeds"][0]
     commute_fields = [f for f in embed["fields"] if "Temps de trajet" in f["name"]]
     assert len(commute_fields) == 1
     assert "25 min" in commute_fields[0]["value"]
-    assert "TROP LOIN" in commute_fields[0]["value"]
+    assert "TRAJET LIMITE" in commute_fields[0]["value"]
