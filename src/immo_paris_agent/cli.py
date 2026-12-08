@@ -15,6 +15,7 @@ from .models import AnalyzedListing, Listing
 from .pipeline import AgentPipeline
 from .sources import get_source_adapter, list_registered_sources
 from .sources.gmail_imap import GmailIMAPSource
+from .sources.leboncoin_api import LeboncoinAPISource
 from .storage import Storage
 
 
@@ -145,15 +146,26 @@ def cmd_test_ai(args: argparse.Namespace) -> int:
 def cmd_baseline(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     storage = Storage(cfg.db_path)
-    total_emails = 0
     if cfg.gmail.enabled:
         source = GmailIMAPSource(cfg.gmail, cfg.secrets)
         headers = source.fetch_all_matching_headers()
         added = storage.mark_emails_seen_bulk(headers)
-        total_emails = len(headers)
         print(
-            f"Baseline Gmail ({cfg.gmail.mailbox}) : {total_emails} e-mail(s) trouvés "
+            f"Baseline Gmail ({cfg.gmail.mailbox}) : {len(headers)} e-mail(s) trouvés "
             f"({added} nouvellement marqués comme vus, sans analyse ni envoi Discord)."
+        )
+
+    if cfg.leboncoin_api.enabled and cfg.leboncoin_api.search_urls:
+        lbc_src = LeboncoinAPISource(cfg.leboncoin_api)
+        batch = lbc_src.fetch(storage, include_seen=True)
+        for ev in batch.events:
+            storage.record_source_event(ev)
+        added_lbc = sum(
+            1 for item in batch.listings if storage.save_raw_listing(item, status="baseline")
+        )
+        print(
+            f"Baseline Leboncoin : {len(batch.listings)} annonce(s) récupérées "
+            f"({added_lbc} marquées en baseline, 0 envoi Discord)."
         )
     return 0
 

@@ -141,12 +141,19 @@ class AgentPipeline:
 
         if self.cfg.leboncoin_api.enabled:
             try:
-                lbc_items = self.leboncoin.fetch_listings()
-                report.direct_listings_fetched += len(lbc_items)
-                structured_queue.extend(lbc_items)
+                lbc_batch = self.leboncoin.fetch(self.storage)
+                for ev in lbc_batch.events:
+                    self.storage.record_source_event(ev)
+                    if ev.kind in ("error", "blocked"):
+                        report.errors += 1
+                report.direct_listings_fetched += len(lbc_batch.listings)
+                structured_queue.extend(lbc_batch.listings)
             except Exception as exc:
                 report.errors += 1
                 logger.error("Erreur source Leboncoin API : %s", exc)
+                self.storage.record_source_event(
+                    SourceEvent(source="leboncoin", kind="error", message=str(exc))
+                )
 
         if structured_queue:
             self.process_structured_listings(structured_queue, report, cards_budget=cards_budget)

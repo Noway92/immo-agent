@@ -226,6 +226,7 @@ source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "httpx" },
+    { name = "lbc" },
     { name = "python-dotenv" },
 ]
 
@@ -233,19 +234,16 @@ dependencies = [
 dev = [
     { name = "pytest" },
 ]
-leboncoin = [
-    { name = "lbc" },
-]
 
 [package.metadata]
 requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.12.3" },
     { name = "httpx", specifier = ">=0.28.0" },
-    { name = "lbc", marker = "extra == 'leboncoin'", specifier = ">=1.1.2" },
+    { name = "lbc", specifier = ">=1.1.2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3.0" },
     { name = "python-dotenv", specifier = ">=1.0.1" },
 ]
-provides-extras = ["leboncoin", "dev"]
+provides-extras = ["dev"]
 
 [[package]]
 name = "iniconfig"

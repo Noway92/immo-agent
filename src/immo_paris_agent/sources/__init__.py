@@ -32,9 +32,11 @@ def list_registered_sources() -> list[str]:
 
 
 def _register_builtin_sources() -> None:
+    from .leboncoin_api import LeboncoinAPISource
     from .seloger_mail import SeLogerMailAdapter
 
     register_source("seloger", lambda cfg: SeLogerMailAdapter(cfg))
+    register_source("leboncoin", lambda cfg: LeboncoinAPISource(cfg.leboncoin_api))
 
 
 _register_builtin_sources()
