@@ -39,12 +39,25 @@ def test_jinka_parses_ads_skips_expired_deleted_and_missing_webview_link(tmp_pat
                             "furnished": True,
                         },
                         {
+                            "id": "9005",
+                            "uuid": "feb75e6f-09cf-4d72-a4b1-c4810c90652f",
+                            "rent": 1978,
+                            "area": 61.7,
+                            "room": 3,
+                            "bedroom": 2,
+                            "postal_code": "75017",
+                            "city": "Paris",
+                            "quartier_name": "Epinettes",
+                            "source_label": "Matera",
+                            "webview_link": None,
+                        },
+                        {
                             "id": "9002",
                             "rent": 1900,
                             "area": 52,
                             "room": 3,
                             "postal_code": "75015",
-                            "webview_link": "",  # absent -> doit être abandonnée, jamais fabriquée !
+                            "webview_link": "",  # ni webview_link ni uuid -> doit être abandonnée !
                         },
                         {
                             "id": "9003",
@@ -67,13 +80,16 @@ def test_jinka_parses_ads_skips_expired_deleted_and_missing_webview_link(tmp_pat
     src = JinkaAPISource(cfg, secrets, http_client=client)
     batch = src.fetch(storage)
 
-    assert len(batch.listings) == 1
+    assert len(batch.listings) == 2
     item = batch.listings[0]
     assert item.site == "jinka"
     assert item.site_id == "9001"
     assert item.source_label == "Gens de Confiance"
     assert item.url == "https://gensdeconfiance.com/fr/annonce/9001"
     assert item.price == 2100 and item.bedrooms == 2 and item.zipcode == "75014"
+    item_uuid = batch.listings[1]
+    assert item_uuid.url == "https://www.jinka.fr/ad/feb75e6f-09cf-4d72-a4b1-c4810c90652f"
+    assert item_uuid.neighborhood == "Epinettes"
     assert "webview_link" in src.last_raw_sample_keys
     assert batch.events[0].counters["jinka_missing_link"] == 1
 

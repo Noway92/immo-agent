@@ -55,9 +55,18 @@ def test_leboncoin_reads_dict_attributes_and_extracts_bedrooms_and_surface(tmp_p
     assert item.bedrooms == 2
     assert item.surface == 59.0
     assert item.zipcode == "75014"
-    # Tri plus récentes d'abord ajouté automatiquement
+    # Tri plus récentes d'abord ajouté automatiquement + rayon ville corrigé pour lbc
     called_url = fake_client.search.call_args.kwargs["url"]
     assert "sort=time&order=desc" in called_url
+
+    from immo_paris_agent.sources.leboncoin_api import _ensure_newest_sort
+
+    fixed_url = _ensure_newest_sort(
+        "https://www.leboncoin.fr/recherche?category=10&locations=Paris__48.86_2.33_9370&sort=relevance"
+    )
+    assert "Paris__48.86_2.33_9370_9370" in fixed_url
+    assert "sort=time&order=desc" in fixed_url
+    assert "sort=relevance" not in fixed_url
 
 
 def test_leboncoin_403_persists_30min_cooldown_across_instances(tmp_path: Path):

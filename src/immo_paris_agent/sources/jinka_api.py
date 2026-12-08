@@ -76,9 +76,15 @@ def parse_jinka_ad(ad: dict[str, Any]) -> tuple[Listing | None, str | None]:
         return None, "expired_or_deleted"
 
     ad_id = str(ad.get("id") or "").strip()
+    ad_uuid = str(ad.get("uuid") or "").strip()
     webview_link = str(ad.get("webview_link") or "").strip()
-    if not webview_link.startswith(("http://", "https://")):
-        logger.warning("Annonce Jinka %s abandonnée : champ webview_link absent ou invalide.", ad_id or "?")
+    if webview_link.startswith(("http://", "https://")):
+        url = webview_link
+    elif ad_uuid:
+        # URL canonique officielle Jinka (vérifiée en live : /ad/{id} -> 308 /ad/{uuid})
+        url = f"https://www.jinka.fr/ad/{ad_uuid}"
+    else:
+        logger.warning("Annonce Jinka %s abandonnée : ni webview_link ni uuid présent.", ad_id or "?")
         return None, "missing_webview_link"
 
     price = ad.get("rent") if ad.get("rent") is not None else ad.get("price")
@@ -87,6 +93,7 @@ def parse_jinka_ad(ad: dict[str, Any]) -> tuple[Listing | None, str | None]:
     bedrooms = ad.get("bedroom") if ad.get("bedroom") is not None else ad.get("bedrooms")
     zipcode = str(ad.get("postal_code") or ad.get("zipcode") or "").strip() or None
     city = str(ad.get("city") or "").strip() or None
+    neighborhood = str(ad.get("quartier_name") or ad.get("quartier") or "").strip() or None
     source_label = str(ad.get("source_label") or ad.get("source") or "").strip() or None
     prop_type = str(ad.get("type") or "Appartement").strip()
     default_title_parts = [prop_type]
@@ -106,7 +113,7 @@ def parse_jinka_ad(ad: dict[str, Any]) -> tuple[Listing | None, str | None]:
             site="jinka",
             site_id=ad_id or None,
             source_label=source_label,
-            url=webview_link,
+            url=url,
             title=title,
             description=description or f"Source d'origine : {source_label or 'Jinka'}. {title}",
             price=_safe_int(price),
@@ -115,6 +122,7 @@ def parse_jinka_ad(ad: dict[str, Any]) -> tuple[Listing | None, str | None]:
             bedrooms=_safe_int(bedrooms),
             zipcode=zipcode,
             city=city,
+            neighborhood=neighborhood,
             furnished=ad.get("furnished") if isinstance(ad.get("furnished"), bool) else None,
             published_at=str(ad.get("created_at") or "").strip() or None,
         ),

@@ -17,9 +17,31 @@ _CATCHUP_OUTAGE_HOURS = 6.0
 _CATCHUP_PAGES = 3
 
 
+def _normalize_city_locations(raw_locations: str) -> str:
+    """Corrige le bug de `lbc` : une ville `Paris__lat_lng_9370` (3 valeurs) omet `radius` et renvoie toute la France."""
+    fixed: list[str] = []
+    for loc in raw_locations.split(","):
+        if "__" in loc and not loc.startswith(("d_", "r_")):
+            head, tail = loc.split("__", 1)
+            parts = tail.split("_")
+            if len(parts) == 3:
+                tail = f"{tail}_{parts[2]}"
+            fixed.append(f"{head}__{tail}")
+        else:
+            fixed.append(loc)
+    return ",".join(fixed)
+
+
 def _ensure_newest_sort(url: str) -> str:
     parsed = urlparse(url)
-    params = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k.lower() not in ("sort", "order")]
+    params: list[tuple[str, str]] = []
+    for k, v in parse_qsl(parsed.query, keep_blank_values=True):
+        kl = k.lower()
+        if kl in ("sort", "order"):
+            continue
+        if kl == "locations":
+            v = _normalize_city_locations(v)
+        params.append((k, v))
     params.extend([("sort", "time"), ("order", "desc")])
     return urlunparse(parsed._replace(query=urlencode(params, safe=",")))
 
