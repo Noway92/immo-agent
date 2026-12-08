@@ -113,3 +113,16 @@ min_score_secondary = 3
 # Mention optionnelle sur les pépites (score >= 8), ex: "@everyone" ou "<@ID_UTILISATEUR>"
 ping_on_top_score = ""
 top_score_threshold = 8
+
+[health]
+enabled = true
+active_start_hour = 8          # Alertes de silence évaluées entre 08h et 22h heure de Paris
+active_end_hour = 22
+min_hours_between_alerts = 24  # Au plus 1 alerte par source et par 24 h
+consecutive_errors_threshold = 3
+
+[health.silence_hours]
+seloger = 6
+jinka = 12
+leboncoin = 12
+gensdeconfiance = 0            # 0 = désactivé (mettre 48 une fois l'alerte GDC activée)

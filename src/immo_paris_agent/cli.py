@@ -292,9 +292,44 @@ def cmd_stats(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     storage = Storage(cfg.db_path)
     stats = storage.get_stats()
-    print("Statistiques locales (SQLite) :")
+    print("=== Statistiques globales (SQLite) ===")
     for k, v in stats.items():
         print(f"  - {k}: {v}")
+
+    states = storage.get_all_source_states()
+    counts_24h = storage.get_source_listing_counts_24h()
+    print("\n=== État par source ===")
+    if not states and not counts_24h:
+        print("  (aucune activité enregistrée pour l'instant)")
+    else:
+        all_sources = sorted({s["source"] for s in states} | set(counts_24h.keys()))
+        state_map = {s["source"]: s for s in states}
+        for src in all_sources:
+            st = state_map.get(src, {})
+            c24 = counts_24h.get(src, {})
+            total_24 = sum(c24.values())
+            err = int(st.get("consecutive_errors") or 0)
+            status = "OK" if err == 0 else f"ERREUR ({err}x : {st.get('last_error') or ''})"
+            if st.get("cooldown_until"):
+                status += f" [pause jusqu'à {st['cooldown_until']}]"
+            print(
+                f"  - {src}: {status} | dernier passage={st.get('last_run_at') or '-'} "
+                f"| dernier élément={st.get('last_item_at') or '-'} | 24h={total_24} ({c24 or '0'})"
+            )
+
+    daily = storage.get_daily_counters()
+    print("\n=== Compteurs du jour (UTC) ===")
+    if not daily:
+        print("  (aucun compteur aujourd'hui)")
+    else:
+        for k, v in daily.items():
+            print(f"  - {k}: {v}")
+
+    reasons = storage.get_rejection_reasons()
+    if reasons:
+        print("\n=== Rejets par raison (total) ===")
+        for r, cnt in reasons.items():
+            print(f"  - {r}: {cnt}")
     return 0
 
 

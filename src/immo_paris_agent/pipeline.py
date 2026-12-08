@@ -7,6 +7,7 @@ from .analyzer import ListingAnalyzer
 from .commute import CommuteCalculator, CommuteEvaluation
 from .config import AppConfig
 from .discord import DiscordNotifier
+from .health import evaluate_health_alerts
 from .models import AnalyzedListing, Listing, SourceEvent
 from .rules import evaluate_hard_rules
 from .sources.gmail_imap import GmailIMAPSource
@@ -121,9 +122,14 @@ class AgentPipeline:
                     self.storage.record_source_event(
                         SourceEvent(source="seloger", kind="ok", items_count=seloger_items_seen)
                     )
+                if self.seloger_resolver.resolutions_done:
+                    self.storage.increment_counter("seloger_resolutions", self.seloger_resolver.resolutions_done)
+                if self.seloger_resolver.forbidden_url_hits:
+                    self.storage.increment_counter("seloger_forbidden_urls", self.seloger_resolver.forbidden_url_hits)
             except Exception as exc:
                 report.errors += 1
                 logger.error("Erreur source Gmail IMAP : %s", exc)
+                self.storage.increment_counter("errors:gmail")
                 self.storage.record_source_event(
                     SourceEvent(source="gmail", kind="error", message=str(exc))
                 )
@@ -135,13 +141,17 @@ class AgentPipeline:
                 jinka_batch = self.jinka.fetch(self.storage)
                 for ev in jinka_batch.events:
                     self.storage.record_source_event(ev)
+                    for k, v in ev.counters.items():
+                        self.storage.increment_counter(k, v)
                     if ev.kind in ("error", "blocked", "auth_expired"):
                         report.errors += 1
+                        self.storage.increment_counter(f"errors:{ev.source}")
                 report.direct_listings_fetched += len(jinka_batch.listings)
                 structured_queue.extend(jinka_batch.listings)
             except Exception as exc:
                 report.errors += 1
                 logger.error("Erreur source Jinka API : %s", exc)
+                self.storage.increment_counter("errors:jinka")
                 self.storage.record_source_event(
                     SourceEvent(source="jinka", kind="error", message=str(exc))
                 )
@@ -151,19 +161,31 @@ class AgentPipeline:
                 lbc_batch = self.leboncoin.fetch(self.storage)
                 for ev in lbc_batch.events:
                     self.storage.record_source_event(ev)
+                    for k, v in ev.counters.items():
+                        self.storage.increment_counter(k, v)
                     if ev.kind in ("error", "blocked"):
                         report.errors += 1
+                        self.storage.increment_counter(f"errors:{ev.source}")
                 report.direct_listings_fetched += len(lbc_batch.listings)
                 structured_queue.extend(lbc_batch.listings)
             except Exception as exc:
                 report.errors += 1
                 logger.error("Erreur source Leboncoin API : %s", exc)
+                self.storage.increment_counter("errors:leboncoin")
                 self.storage.record_source_event(
                     SourceEvent(source="leboncoin", kind="error", message=str(exc))
                 )
 
         if structured_queue:
             self.process_structured_listings(structured_queue, report, cards_budget=cards_budget)
+
+        # 3. Surveillance de santé (silences diurnes, blocages, jeton Jinka expiré)
+        for src_name, alert_msg in evaluate_health_alerts(self.cfg, self.storage):
+            try:
+                self.discord.send_alert(alert_msg)
+                self.storage.increment_counter(f"health_alerts:{src_name}")
+            except Exception as exc:
+                logger.error("Impossible d'envoyer l'alerte santé [%s] sur Discord : %s", src_name, exc)
 
         return report
 
@@ -200,6 +222,7 @@ class AgentPipeline:
                 )
                 if abandoned:
                     report.listings_abandoned += 1
+                    self.storage.increment_counter("abandoned_unresolved")
                     logger.warning(
                         "Lien SeLoger abandonné après %d essais (hash=%s) : %s",
                         attempts,
@@ -276,6 +299,9 @@ class AgentPipeline:
             if not verdict.accepted:
                 if self.storage.save_raw_listing(raw, status="rejected", reason=verdict.reject_reason):
                     report.listings_rejected += 1
+                    reason_key = (verdict.reject_reason or "autre").split(" ", 1)[0]
+                    self.storage.increment_counter(f"seen:{raw.site}")
+                    self.storage.increment_counter(f"rejected:{reason_key}")
                     logger.info(
                         "Annonce rejetée [%s:%s] (%s) : %s",
                         raw.site,
@@ -291,6 +317,8 @@ class AgentPipeline:
             if commute_ev.rejected:
                 if self.storage.save_raw_listing(raw, status="rejected", reason=commute_ev.reject_reason):
                     report.listings_rejected += 1
+                    self.storage.increment_counter(f"seen:{raw.site}")
+                    self.storage.increment_counter("rejected:trajet_trop_long")
                     logger.info(
                         "Annonce rejetée trajet [%s:%s] (%s) : %s",
                         raw.site,
@@ -319,6 +347,8 @@ class AgentPipeline:
 
         analyzed_batch = self.analyzer.analyze_listings_batch([s[0] for s in survivors])
         report.ai_calls += self.analyzer.last_ai_calls
+        if self.analyzer.last_ai_calls:
+            self.storage.increment_counter("ai_calls", self.analyzer.last_ai_calls)
         report.listings_analyzed += len(analyzed_batch)
 
         for (raw, needs_check, commute_ev), item in zip(survivors, analyzed_batch, strict=True):
@@ -410,4 +440,7 @@ class AgentPipeline:
             discord_channel=channel_used,
             status="posted" if channel_used else "filtered_score",
         )
+        self.storage.increment_counter(f"seen:{item.source}")
+        if channel_used:
+            self.storage.increment_counter(f"posted:{item.source}")
         return True

@@ -219,6 +219,13 @@ class Storage:
                     status TEXT NOT NULL DEFAULT 'pending',
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS daily_counters (
+                    day TEXT NOT NULL,
+                    metric TEXT NOT NULL,
+                    value INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (day, metric)
+                );
                 """
             )
             if preserved_emails:
@@ -567,6 +574,86 @@ class Storage:
             return max(1, default_days)
         days_needed = math.ceil(hours / 24.0) + 1
         return max(default_days, days_needed)
+
+    def get_all_source_states(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM source_state ORDER BY source").fetchall()
+            return [dict(r) for r in rows]
+
+    def set_source_alert_state(
+        self,
+        source: str,
+        active: bool,
+        alerted_at: datetime | None = None,
+    ) -> None:
+        ts = alerted_at.isoformat() if alerted_at else None
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO source_state (source, alert_active, last_alert_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(source) DO UPDATE SET
+                    alert_active = excluded.alert_active,
+                    last_alert_at = COALESCE(excluded.last_alert_at, source_state.last_alert_at)
+                """,
+                (source, 1 if active else 0, ts),
+            )
+
+    # --- Compteurs quotidiens ---
+
+    def increment_counter(self, metric: str, delta: int = 1, now: datetime | None = None) -> None:
+        if delta == 0:
+            return
+        day = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO daily_counters (day, metric, value)
+                VALUES (?, ?, ?)
+                ON CONFLICT(day, metric) DO UPDATE SET value = value + excluded.value
+                """,
+                (day, metric, delta),
+            )
+
+    def get_daily_counters(self, day: str | None = None, now: datetime | None = None) -> dict[str, int]:
+        target_day = day or (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT metric, value FROM daily_counters WHERE day = ? ORDER BY metric",
+                (target_day,),
+            ).fetchall()
+            return {str(r["metric"]): int(r["value"]) for r in rows}
+
+    def get_source_listing_counts_24h(self, now: datetime | None = None) -> dict[str, dict[str, int]]:
+        cutoff = ((now or datetime.now(timezone.utc)) - timedelta(hours=24)).isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT site, status, COUNT(*) AS cnt
+                FROM seen_listings
+                WHERE created_at >= ?
+                GROUP BY site, status
+                """,
+                (cutoff,),
+            ).fetchall()
+        out: dict[str, dict[str, int]] = {}
+        for r in rows:
+            site = str(r["site"])
+            out.setdefault(site, {})[str(r["status"])] = int(r["cnt"])
+        return out
+
+    def get_rejection_reasons(self) -> dict[str, int]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT COALESCE(reason, 'inconnue') AS r, COUNT(*) AS cnt
+                FROM seen_listings
+                WHERE status = 'rejected'
+                GROUP BY r
+                ORDER BY cnt DESC
+                """
+            ).fetchall()
+        return {str(r["r"]): int(r["cnt"]) for r in rows}
 
     def get_stats(self) -> dict[str, int]:
         with self._connect() as conn:

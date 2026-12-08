@@ -128,6 +128,24 @@ class DiscordConfig:
 
 
 @dataclass(slots=True)
+class HealthConfig:
+    enabled: bool = True
+    active_start_hour: int = 8
+    active_end_hour: int = 22
+    min_hours_between_alerts: int = 24
+    consecutive_errors_threshold: int = 3
+    # 0 désactive la surveillance de silence pour une source (ex. gensdeconfiance mis à plus tard)
+    silence_hours: dict[str, int] = field(
+        default_factory=lambda: {
+            "seloger": 6,
+            "jinka": 12,
+            "leboncoin": 12,
+            "gensdeconfiance": 0,
+        }
+    )
+
+
+@dataclass(slots=True)
 class SecretsConfig:
     discord_bot_token: str = ""
     discord_channel_id: str = ""
@@ -169,6 +187,7 @@ class AppConfig:
     leboncoin_api: LeboncoinSourceConfig = field(default_factory=LeboncoinSourceConfig)
     ai: AIConfig = field(default_factory=AIConfig)
     discord: DiscordConfig = field(default_factory=DiscordConfig)
+    health: HealthConfig = field(default_factory=HealthConfig)
     secrets: SecretsConfig = field(default_factory=SecretsConfig)
 
     @property
@@ -231,6 +250,12 @@ def load_config(config_path: str | Path = "config.toml", env_path: str | Path | 
     )
     commute_cfg.destinations = dests
 
+    health_raw = dict(raw.get("health") or {})
+    default_silence = HealthConfig().silence_hours
+    if isinstance(health_raw.get("silence_hours"), dict):
+        merged_silence = {**default_silence, **{k.lower(): int(v) for k, v in health_raw["silence_hours"].items()}}
+        health_raw["silence_hours"] = merged_silence
+
     return AppConfig(
         base_dir=base_dir,
         search=_merge_dataclass(SearchConfig, raw.get("search")),
@@ -242,5 +267,6 @@ def load_config(config_path: str | Path = "config.toml", env_path: str | Path | 
         leboncoin_api=_merge_dataclass(LeboncoinSourceConfig, sources.get("leboncoin_api")),
         ai=_merge_dataclass(AIConfig, raw.get("ai")),
         discord=_merge_dataclass(DiscordConfig, raw.get("discord")),
+        health=_merge_dataclass(HealthConfig, health_raw),
         secrets=secrets,
     )
