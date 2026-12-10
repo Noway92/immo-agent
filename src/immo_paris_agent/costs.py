@@ -115,7 +115,7 @@ def build_usage_record(
 
 
 def render_cost_report_html(storage: Storage, output_path: Path) -> Path:
-    """Génère un rapport HTML autonome des coûts IA (GitHub AI Credits & USD)."""
+    """Génère un rapport HTML autonome des coûts IA en dollars USD."""
     today = storage.get_ai_cost_summary(days=1)
     week = storage.get_ai_cost_summary(days=7)
     total = storage.get_ai_cost_summary(days=None)
@@ -123,8 +123,8 @@ def render_cost_report_html(storage: Storage, output_path: Path) -> Path:
     recent = storage.get_recent_ai_usage(limit=40)
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
-    # Mini graphique SVG en barres (crédits / jour sur 14 jours)
-    max_credits = max((d["ai_credits"] for d in by_day), default=0.0) or 1.0
+    # Mini graphique SVG en barres (USD / jour sur 14 jours)
+    max_usd = max((d["cost_usd"] for d in by_day), default=0.0) or 0.01
     bar_svg_parts: list[str] = []
     chart_w = 720
     chart_h = 180
@@ -132,11 +132,11 @@ def render_cost_report_html(storage: Storage, output_path: Path) -> Path:
         slot = chart_w / max(len(by_day), 1)
         bar_w = max(14.0, min(36.0, slot * 0.62))
         for idx, d in enumerate(by_day):
-            h = max(3.0, (d["ai_credits"] / max_credits) * 125.0) if d["ai_credits"] > 0 else 2.0
+            h = max(3.0, (d["cost_usd"] / max_usd) * 125.0) if d["cost_usd"] > 0 else 2.0
             x = idx * slot + (slot - bar_w) / 2.0
             y = 140.0 - h
             label = html.escape(d["day"][5:])  # MM-DD
-            val_txt = f"{d['ai_credits']:.2f}"
+            val_txt = f"${d['cost_usd']:.4f}"
             bar_svg_parts.append(
                 f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_w:.1f}" height="{h:.1f}" rx="4" fill="#2e5aa8"/>'
                 f'<text x="{x + bar_w/2:.1f}" y="{y - 5:.1f}" font-size="10" text-anchor="middle" fill="#2d3142">{val_txt}</text>'
@@ -165,7 +165,7 @@ def render_cost_report_html(storage: Storage, output_path: Path) -> Path:
             f"<td>{ctx} ({int(r['listings_count'])})</td>"
             f"<td>{tok_in:,} / {tok_out:,}</td>"
             f"<td>{tok_cr:,} / {tok_cw:,}</td>"
-            f"<td><strong>{float(r['ai_credits']):.3f} cr</strong> (${float(r['cost_usd']):.5f})</td>"
+            f"<td><strong>${float(r['cost_usd']):.5f}</strong></td>"
             f"</tr>"
         )
     table_body = (
@@ -204,34 +204,34 @@ def render_cost_report_html(storage: Storage, output_path: Path) -> Path:
 <body>
   <div class="wrap">
     <p class="eyebrow">immo-paris-agent · Observabilité coûts</p>
-    <h1>Suivi des coûts IA (GitHub AI Credits)</h1>
-    <p class="sub">Estimation basée sur les jetons réels renvoyés par OpenCode / Copilot (1 crédit IA = 0,01 $ USD ; Copilot Pro inclut 1 500 crédits/mois).</p>
+    <h1>Suivi des coûts IA (USD)</h1>
+    <p class="sub">Estimation en dollars USD basée sur les jetons réels renvoyés par OpenCode / Copilot.</p>
 
     <div class="kpis">
       <div class="card">
         <div class="kpi-label">Dernières 24 h</div>
-        <div class="kpi-val">{today['ai_credits']:.2f} cr</div>
-        <div class="kpi-meta">${today['cost_usd']:.4f} · {today['calls']} appel(s) · {today['listings']} annonce(s)</div>
+        <div class="kpi-val">${today['cost_usd']:.4f}</div>
+        <div class="kpi-meta">{today['calls']} appel(s) · {today['listings']} annonce(s)</div>
       </div>
       <div class="card">
         <div class="kpi-label">7 derniers jours</div>
-        <div class="kpi-val">{week['ai_credits']:.2f} cr</div>
-        <div class="kpi-meta">${week['cost_usd']:.4f} · {week['calls']} appel(s) · {week['listings']} annonce(s)</div>
+        <div class="kpi-val">${week['cost_usd']:.4f}</div>
+        <div class="kpi-meta">{week['calls']} appel(s) · {week['listings']} annonce(s)</div>
       </div>
       <div class="card">
         <div class="kpi-label">Cumul total</div>
-        <div class="kpi-val">{total['ai_credits']:.2f} cr</div>
-        <div class="kpi-meta">${total['cost_usd']:.4f} · {total['calls']} appel(s) · {total['listings']} annonce(s)</div>
+        <div class="kpi-val">${total['cost_usd']:.4f}</div>
+        <div class="kpi-meta">{total['calls']} appel(s) · {total['listings']} annonce(s)</div>
       </div>
       <div class="card">
-        <div class="kpi-label">Part mensuelle (base 1 500 cr)</div>
-        <div class="kpi-val">{(week['ai_credits'] / 7.0 * 30.0 / 1500.0 * 100.0):.1f} %</div>
-        <div class="kpi-meta">Projection 30 j : ~{(week['ai_credits'] / 7.0 * 30.0):.1f} cr/mois</div>
+        <div class="kpi-label">Projection mensuelle (30 j)</div>
+        <div class="kpi-val">${(week['cost_usd'] / 7.0 * 30.0):.4f}</div>
+        <div class="kpi-meta">Basée sur les 7 derniers jours (${(week['cost_usd'] / 7.0):.4f}/jour)</div>
       </div>
     </div>
 
     <div class="card chart-box">
-      <h2>Crédits IA par jour (14 derniers jours)</h2>
+      <h2>Coût IA par jour en USD (14 derniers jours)</h2>
       <svg viewBox="0 0 {chart_w} {chart_h}" width="100%" style="max-width:{chart_w}px;height:auto;display:block;">
         <line x1="0" y1="140" x2="{chart_w}" y2="140" stroke="rgba(45,49,66,0.18)" stroke-width="1"/>
         {"".join(bar_svg_parts)}

@@ -74,9 +74,13 @@ def test_record_ai_usage_stats_and_html_cost_report(tmp_path: Path, capsys):
     written = render_cost_report_html(storage, report_path)
     assert written.exists()
     html_txt = written.read_text(encoding="utf-8")
-    assert "Suivi des coûts IA" in html_txt
+    assert "Suivi des coûts IA (USD)" in html_txt
     assert "github-copilot/gpt-6-luna#low" in html_txt
     assert "batch (5)" in html_txt
+    assert "$" in html_txt
+    assert "crédit" not in html_txt.lower()
+    assert "credit" not in html_txt.lower()
+    assert " cr" not in html_txt
 
 
 def test_pipeline_persist_ai_usage_auto_regenerates_cost_report(tmp_path: Path):
