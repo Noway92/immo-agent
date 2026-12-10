@@ -1,8 +1,11 @@
 from pathlib import Path
+from unittest.mock import patch
 
 from immo_paris_agent.analyzer import extract_usage_from_opencode_json
 from immo_paris_agent.cli import main
+from immo_paris_agent.config import AIConfig, AppConfig
 from immo_paris_agent.costs import build_usage_record, estimate_cost_usd, render_cost_report_html
+from immo_paris_agent.pipeline import AgentPipeline
 from immo_paris_agent.storage import Storage
 
 
@@ -74,3 +77,53 @@ def test_record_ai_usage_stats_and_html_cost_report(tmp_path: Path, capsys):
     assert "Suivi des coûts IA" in html_txt
     assert "github-copilot/gpt-6-luna#low" in html_txt
     assert "batch (5)" in html_txt
+
+
+def test_pipeline_persist_ai_usage_auto_regenerates_cost_report(tmp_path: Path):
+    cfg = AppConfig(base_dir=tmp_path, ai=AIConfig(backend="none"))
+    pipeline = AgentPipeline(cfg)
+    report_path = tmp_path / "docs" / "couts-ia.html"
+
+    # Sans nouvel appel IA, le rapport n'est pas généré inutilement
+    pipeline.analyzer.last_usage_records = []
+    pipeline._persist_ai_usage()
+    assert not report_path.exists()
+
+    # Dès qu'un appel IA est enregistré, docs/couts-ia.html est généré/mis à jour
+    rec = build_usage_record(
+        backend="opencode",
+        model="github-copilot/gpt-6-luna#low",
+        context="batch",
+        listings_count=3,
+        input_tokens=50,
+        output_tokens=300,
+        reasoning_tokens=100,
+    )
+    pipeline.analyzer.last_usage_records = [rec]
+    pipeline._persist_ai_usage()
+
+    assert report_path.exists()
+    html_txt = report_path.read_text(encoding="utf-8")
+    assert "batch (3)" in html_txt
+    assert "1 appel(s)" in html_txt
+
+
+def test_pipeline_persist_ai_usage_ignores_html_write_failure(tmp_path: Path):
+    cfg = AppConfig(base_dir=tmp_path, ai=AIConfig(backend="none"))
+    pipeline = AgentPipeline(cfg)
+    rec = build_usage_record(
+        backend="opencode",
+        model="github-copilot/gpt-6-luna#low",
+        context="single",
+        listings_count=1,
+        input_tokens=20,
+        output_tokens=100,
+    )
+    pipeline.analyzer.last_usage_records = [rec]
+
+    with patch("immo_paris_agent.pipeline.render_cost_report_html", side_effect=OSError("disk full")):
+        pipeline._persist_ai_usage()
+
+    summary = pipeline.storage.get_ai_cost_summary(days=None)
+    assert summary["calls"] == 1
+    assert summary["listings"] == 1

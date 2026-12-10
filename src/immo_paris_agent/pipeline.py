@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from .analyzer import ListingAnalyzer
 from .commute import CommuteCalculator, CommuteEvaluation
 from .config import AppConfig
+from .costs import render_cost_report_html
 from .discord import DiscordNotifier
 from .health import evaluate_health_alerts
 from .models import AnalyzedListing, Listing, SourceEvent
@@ -66,7 +67,10 @@ class AgentPipeline:
             )
 
     def _persist_ai_usage(self) -> None:
-        for rec in self.analyzer.last_usage_records:
+        records = self.analyzer.last_usage_records
+        if not records:
+            return
+        for rec in records:
             self.storage.record_ai_usage(
                 backend=rec.backend,
                 model=rec.model,
@@ -80,6 +84,10 @@ class AgentPipeline:
                 cost_usd=rec.cost_usd,
                 ai_credits=rec.ai_credits,
             )
+        try:
+            render_cost_report_html(self.storage, self.cfg.base_dir / "docs" / "couts-ia.html")
+        except Exception as exc:
+            logger.warning("Impossible de régénérer docs/couts-ia.html : %s", exc)
 
     def run_once(self) -> CycleReport:
         report = CycleReport()
