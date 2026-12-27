@@ -17,12 +17,16 @@ class RuleVerdict:
 
 # Refus écrit noir sur blanc : inutile de dépenser un appel IA
 _NO_COLOCATION_RE = re.compile(
-    r"pas de colocation"
-    r"|colocations?\s*(?:n['’]\s*(?:est|sont)\s+pas|non|pas)\s+(?:acceptée|autorisée|possible|souhaitée|admise)"
-    r"|colocations?\s+(?:est\s+|sont\s+)?(?:refusée|interdite|exclue|impossible)"
-    r"|colocations?\s*:\s*non\b"
-    r"|n['’]\s*accept\w*\s+pas\s+(?:la\s+|les\s+|de\s+|une\s+)?colocation"
-    r"|(?:aucune|refus de(?: la)?)\s+colocation",
+    # « à la chambre » ou « de plus de 3 » n'excluent pas un bail unique à trois
+    r"(?:pas de|aucune) colocations?(?!\s+(?:à|a)\s+la\s+chambre|\s+de\s+plus\s+de\s+(?:[3-9]|trois|quatre))"
+    r"|colocations?\s*(?:n['’]\s*(?:est|sont)\s+(?:\w+\s+)?pas|non|pas)\s+"
+    r"(?:acceptée?|autorisée?|possible|souhaitée?|admise?|envisageable)"
+    r"|colocations?\s+(?:est\s+|sont\s+)?(?:refusée?|interdite?|exclue?|impossible)"
+    r"|colocations?\s*:\s*non\b(?![\s-]*(?:meubl|fumeur))"
+    r"|colocations?\s*:?\s*s['’]\s*abstenir"
+    r"|(?:n['’]\s*accept\w*|ne\s+souhaite)\s+pas\s+(?:la\s+|les\s+|de\s+|une\s+)?colocation"
+    r"|(?:ne convient pas|non adaptée?|pas adaptée?)\s+(?:à|a|pour)\s+(?:la |une |de la )?colocation"
+    r"|refuse?\s+(?:de\s+)?(?:la\s+|les\s+|toute\s+)?colocation",
     re.IGNORECASE,
 )
 
@@ -97,7 +101,7 @@ def evaluate_hard_rules(
 
     # 3. Surface (si surface_min > 0)
     if cfg.surface_min > 0:
-        if surface is not None:
+        if surface:
             if surface < cfg.surface_min:
                 return RuleVerdict(
                     accepted=False,

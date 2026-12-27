@@ -38,7 +38,11 @@ class CommuteEvaluation:
 
 
 # « Paris », « Paris 15e » : une ville ou un arrondissement, pas un quartier
-_CITY_ONLY_RE = re.compile(r"^\s*paris(\s*\d.*)?\s*$", re.IGNORECASE)
+_CITY_ONLY_RE = re.compile(
+    r"^\s*(?:paris\b)?[\s,(-]*"
+    r"(?:(?:75\d{3}|(?:\d{1,2}|[ivx]+)(?:\s*(?:er|e|ème|eme))?)(?:\s*arrondissement|\s*arr\.?)?)?[\s)]*$",
+    re.IGNORECASE,
+)
 
 
 def next_weekday_morning(hour: int = 10, minute: int = 0, now: datetime | None = None) -> datetime:

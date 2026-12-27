@@ -214,6 +214,12 @@ def test_prompt_carries_the_three_person_criteria(tmp_path: Path):
         "Colocations non autorisées",
         "Le propriétaire n’accepte pas la colocation",
         "Colocation : non",
+        "Aucune colocation",
+        "Colocations s'abstenir",
+        "Ne convient pas à la colocation",
+        "Le bailleur refuse la colocation",
+        "La colocation n'est malheureusement pas acceptée",
+        "Colocation non envisageable",
     ],
 )
 def test_written_colocation_refusal_is_rejected(text):
@@ -225,7 +231,17 @@ def test_written_colocation_refusal_is_rejected(text):
 
 @pytest.mark.parametrize(
     "text",
-    ["Colocation possible", "Idéal famille ou colocation", "Pas de frais, colocation acceptée", "Colocation non meublée"],
+    [
+        "Colocation possible",
+        "Idéal famille ou colocation",
+        "Pas de frais, colocation acceptée",
+        "Colocation non meublée",
+        "Pas de colocation à la chambre, bail unique",
+        "Aucune colocation à la chambre : un seul bail",
+        "Colocation : non meublé possible",
+        "Colocation : non-fumeurs de préférence",
+        "Pas de colocation de plus de 3 personnes",
+    ],
 )
 def test_colocation_welcome_is_kept(text):
     assert evaluate_hard_rules(
@@ -243,3 +259,26 @@ def test_colocation_refusal_seen_by_ai_is_never_posted(tmp_path: Path):
     listing = Listing(site="jinka", site_id="1", url="https://j/1", title="T4", price=2500, zipcode="75015")
     pipeline.process_structured_listings([listing], CycleReport())
     assert pipeline.discord.send_listing.call_args.args[0].score == 2
+
+
+def test_pipeline_rejects_written_refusal_and_treats_zero_as_unknown(tmp_path: Path):
+    cfg = AppConfig(base_dir=tmp_path, search=SEARCH, ai=AIConfig(backend="none"), commute=CommuteConfig(enabled=False))
+    pipeline = AgentPipeline(cfg)
+    sent = []
+    pipeline.discord.send_listing = MagicMock(side_effect=lambda x: (sent.append(x), "primary")[1])
+    base = {"site": "jinka", "price": 2500, "zipcode": "75015", "title": "T4"}
+    report = CycleReport()
+    pipeline.process_structured_listings(
+        [
+            Listing(site_id="1", url="https://j/1", description="PAS DE COLOCATION", **base),
+            Listing(site_id="2", url="https://j/2", surface=0.0, rooms=0, bedrooms=0, **base),
+        ],
+        report,
+    )
+    assert report.listings_rejected == 1
+    assert [(x.site_id, x.surface, x.rooms, x.bedrooms) for x in sent] == [("2", None, None, None)]
+
+
+@pytest.mark.parametrize("label", ["15e", "15ème arrondissement", "75015", "Paris XVe", "Paris - 15e"])
+def test_arrondissement_alone_is_not_a_neighborhood(tmp_path: Path, label):
+    assert not _evaluate(tmp_path, {**BASE, "A": 80}, neighborhood=label)[1].rejected

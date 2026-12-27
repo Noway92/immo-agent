@@ -345,6 +345,11 @@ class AgentPipeline:
                     processed_ids.append(f"{raw.site}:{raw.site_id}")
                 continue
             seen_in_batch.add(cid)
+            # Un « 0 » de portail veut dire « non renseigné » (sauf 0 chambre pour un studio)
+            raw.surface = raw.surface or None
+            raw.rooms = raw.rooms or None
+            if not raw.bedrooms and raw.rooms != 1:
+                raw.bedrooms = None
 
             verdict = evaluate_hard_rules(
                 price=raw.price,
