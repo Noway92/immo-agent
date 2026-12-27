@@ -23,6 +23,12 @@ class SearchConfig:
     long_term_only: bool = True
     colocation_required: bool = True
     extra_preferences: str = ""
+    roommates: int = 3
+    budget_tolerance_pct: float = 10  # tolérance autour du budget, 0 = bornes strictes
+    budget_comfort: int = 0  # loyer « confortable » (bonus de note), 0 = aucun
+    min_rooms: int = 0  # 0 = pas de limite
+    max_rooms: int = 0
+    max_bedrooms: int = 0
 
 
 @dataclass(slots=True)
@@ -31,6 +37,8 @@ class CommuteDestination:
     address: str
     lat: float | None = None
     lon: float | None = None
+    limit_minutes: int | None = None  # None = valeur de [commute]
+    reject_minutes: int | None = None
 
 
 @dataclass(slots=True)
@@ -41,13 +49,24 @@ class CommuteConfig:
     reject_minutes: int = 70
     departure_hour: int = 10
     departure_minute: int = 0
+    # Marge d'incertitude quand l'annonce ne donne que le code postal (ni quartier ni coordonnées)
+    imprecise_margin_minutes: int = 10
     destinations: list[CommuteDestination] = field(default_factory=list)
+
+    def thresholds(self, destination_name: str) -> tuple[int, int]:
+        """(limite, rejet) en minutes pour une destination."""
+        for d in self.destinations:
+            if d.name == destination_name:
+                limit = self.limit_minutes if d.limit_minutes is None else d.limit_minutes
+                reject = self.reject_minutes if d.reject_minutes is None else d.reject_minutes
+                return limit, reject
+        return self.limit_minutes, self.reject_minutes
 
 
 @dataclass(slots=True)
 class ApplicantsConfig:
-    names: str = "Deux colocataires"
-    situation: str = "Deux amis en recherche d'un T3 (2 chambres) longue durée"
+    names: str = "Les colocataires"
+    situation: str = "Colocation en recherche d'un appartement longue durée"
     combined_income: str = "Dossier complet sur DossierFacile"
     guarantors: str = "Garants solides"
     move_in_date: str = "Dès que possible"

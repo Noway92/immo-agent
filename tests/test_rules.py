@@ -79,7 +79,7 @@ def test_ai_cannot_overwrite_structured_fields_and_suppresses_placeholder_draft(
                     "surface": 10.0,
                     "zipcode": "75001",
                     "score": 8,
-                    "two_real_bedrooms": "oui",
+                    "real_bedrooms_ok": "oui",
                     "colocation_ok": "oui",
                     "summary": "Bon T3",
                     "pros": ["Lumineux"],
@@ -166,7 +166,7 @@ def test_commute_reject_over_70_limit_60_70_cache_and_failure_fallback(tmp_path:
     # 2. > 70 min -> rejeté
     calc._origin_cache.clear()
     calc._query_idfm = lambda _c, _o, d, _dep: CommuteInfo(d.name, 75, ["4"], False, "idfm")  # type: ignore[method-assign]
-    ev_far = calc.evaluate_item(Listing(site="seloger", site_id="c", url="https://sl/c", title="C", zipcode="75019"))
+    ev_far = calc.evaluate_item(Listing(site="seloger", site_id="c", url="https://sl/c", title="C", zipcode="75019", neighborhood="Flandre"))
     assert ev_far.rejected is True
 
     # 3. Échec API -> à vérifier, jamais rejeté

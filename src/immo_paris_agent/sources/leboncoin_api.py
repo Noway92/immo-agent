@@ -64,6 +64,12 @@ def parse_lbc_ad(ad: Any) -> Listing | None:
     loc = getattr(ad, "location", None)
     zipcode = str(getattr(loc, "zipcode", "") or "").strip() or None
     city = str(getattr(loc, "city", "") or "").strip() or None
+    # Coordonnées retenues seulement pour une adresse : sinon c'est le centre d'une zone
+    lat = lon = None
+    if getattr(loc, "source", None) == "address" and not getattr(loc, "is_shape", True):
+        lat, lon = _to_float(getattr(loc, "lat", None)), _to_float(getattr(loc, "lng", None))
+        if lat is None or lon is None:
+            lat = lon = None
 
     return Listing(
         site="leboncoin",
@@ -78,6 +84,8 @@ def parse_lbc_ad(ad: Any) -> Listing | None:
         zipcode=zipcode,
         city=city,
         published_at=str(getattr(ad, "first_publication_date", "") or "").strip() or None,
+        lat=lat,
+        lon=lon,
     )
 
 

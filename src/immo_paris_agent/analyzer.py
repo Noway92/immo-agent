@@ -20,19 +20,60 @@ _SURFACE_RE = re.compile(r"(\d{2,3}(?:[.,]\d)?)\s*m[²2]", re.IGNORECASE)
 _ZIP_RE = re.compile(r"\b(75\d{3}|92\d{3}|93\d{3}|94\d{3})\b")
 
 
+_EQUIPMENT_BONUS = {"washing_machine": 2, "dishwasher": 1, "full_kitchen": 1, "separate_wc": 1}
+_MAX_EQUIPMENT_BONUS = 3
+_NO_WASHER_MAX_SCORE = 2  # sous le seuil du salon secondaire : non posté
+
+_EQUIPMENT_SCHEMA = (
+    '      "equipments": {"washing_machine": "oui | branchement | non | inconnu", '
+    '"dishwasher": "oui | non | inconnu", "full_kitchen": "oui | non | inconnu", '
+    '"separate_wc": "oui | non | inconnu"},\n'
+)
+_EQUIPMENT_RULES = (
+    "ÉQUIPEMENTS (champ `equipments`) : remplis-le uniquement d'après le texte de l'annonce, "
+    "`inconnu` si elle n'en parle pas.\n"
+    "- washing_machine : `oui` = machine présente ; `branchement` = emplacement ou arrivée d'eau seulement ; "
+    "`non` = UNIQUEMENT si l'annonce dit qu'on ne peut pas en installer une.\n"
+    "- full_kitchen : `oui` = plan de travail, au moins 2 plaques et un four.\n"
+    "- separate_wc : `oui` = toilettes dans une pièce séparée de la salle de bain.\n"
+    "Ne tiens PAS compte des équipements dans `score` : le bonus est ajouté ensuite par le programme.\n"
+)
+
+
+def _normalize_equipments(val: Any) -> dict[str, str]:
+    raw = val if isinstance(val, dict) else {}
+    out: dict[str, str] = {}
+    for key in _EQUIPMENT_BONUS:
+        v = str(raw.get(key) or "").strip().lower()
+        allowed = {"oui", "non", "branchement"} if key == "washing_machine" else {"oui", "non"}
+        out[key] = v if v in allowed else "inconnu"
+    return out
+
+
+def apply_equipment_score(score: int, equipments: dict[str, str]) -> int:
+    """Ajoute le bonus d'équipement (plafonné) ; un lave-linge impossible écarte l'annonce."""
+    bonus = sum(points for key, points in _EQUIPMENT_BONUS.items() if equipments.get(key) == "oui")
+    score = min(10, score + min(bonus, _MAX_EQUIPMENT_BONUS))
+    if equipments.get("washing_machine") == "non":
+        score = min(score, _NO_WASHER_MAX_SCORE)
+    return score
+
+
 def _build_criteria_block(cfg: AppConfig) -> str:
     s = cfg.search
     a = cfg.applicants
     areas = ", ".join(s.target_areas) if s.target_areas else s.city
-    surface_line = f"{s.surface_min} m²" if s.surface_min > 0 else "aucune surface minimum (tant qu'il y a 2 vraies chambres)"
+    surface_line = f"{s.surface_min} m²" if s.surface_min > 0 else "aucune surface minimum"
+    rooms_line = f"de {s.min_rooms or '?'} à {s.max_rooms or '?'}" if (s.min_rooms or s.max_rooms) else "libre"
+    bedrooms_line = f"au moins {s.min_bedrooms}" + (f", au plus {s.max_bedrooms}" if s.max_bedrooms else "")
+    comfort_line = f", idéalement {s.budget_comfort} € ou moins (note plus haute)" if s.budget_comfort else ""
     commute_block = ""
     if cfg.commute.destinations:
-        dest_lines = "\n".join(f"  * {d.name} ({d.address})" for d in cfg.commute.destinations)
-        commute_block = (
-            f"- Trajets en transports en commun (seuil confortable {cfg.commute.limit_minutes} min, "
-            f"rejet > {cfg.commute.reject_minutes} min) :\n"
-            f"{dest_lines}\n"
-        )
+        lines = []
+        for d in cfg.commute.destinations:
+            limit, reject = cfg.commute.thresholds(d.name)
+            lines.append(f"  * {d.name} ({d.address}) : confortable {limit} min, maximum {reject} min")
+        commute_block = "- Trajets en transports en commun :\n" + "\n".join(lines) + "\n"
     applicants_block = (
         "PROFIL DES CANDIDATS : non renseigné pour l'instant -> laisse `draft_message` vide (\"\").\n"
         if a.has_placeholders
@@ -49,15 +90,23 @@ def _build_criteria_block(cfg: AppConfig) -> str:
     return (
         f"CRITÈRES DE RECHERCHE :\n"
         f"- Zone principale : {s.city} ({'Paris intra-muros uniquement (75)' if s.paris_only else 'Paris et banlieue'})\n"
-        f"- Secteurs visés : {areas}\n"
-        f"- Budget (CC, pour les 2) : entre {s.budget_min} € et {s.budget_max} €/mois\n"
+        f"- Secteurs préférés : {areas}\n"
+        f"- Colocataires : {s.roommates}\n"
+        f"- Budget total (CC) : entre {s.budget_min} € et {s.budget_max} €/mois{comfort_line}\n"
         f"- Surface minimum : {surface_line}\n"
-        f"- Chambres minimum : {s.min_bedrooms} vraies chambres indépendantes (T3 minimum)\n"
+        f"- Pièces : {rooms_line}\n"
+        f"- Vraies chambres indépendantes : {bedrooms_line}\n"
         f"- Meublé : {s.furnished}\n"
         f"- Longue durée uniquement : {'oui' if s.long_term_only else 'non'}\n"
-        f"- Colocation à deux requise : {'oui' if s.colocation_required else 'non'}\n"
+        f"- Colocation de {s.roommates} personnes requise : {'oui' if s.colocation_required else 'non'}\n"
         f"{commute_block}"
         f"- Préférences supplémentaires :\n{s.extra_preferences.strip() or '(aucune)'}\n\n"
+        "BARÈME :\n"
+        "- Une information absente ou une description courte ou tronquée NE BAISSE PAS la note sous 5 : "
+        "signale seulement ce qui manque dans `red_flags`.\n"
+        "- Note 0 à 2 UNIQUEMENT si l'annonce le dit explicitement : colocation refusée, pas assez de vraies "
+        "chambres (enfilade, séjour compté comme chambre), une seule chambre à louer, ou bail court.\n"
+        "- `colocation_ok` vaut `non` uniquement si l'annonce refuse explicitement la colocation.\n\n"
         f"{applicants_block}"
     )
 
@@ -83,11 +132,13 @@ def _build_email_prompt(cfg: AppConfig, mail: RawEmail) -> str:
         'renvoie {"listings": []}.\n\n'
         f"{_build_criteria_block(cfg)}\n"
         "CONSIGNES D'ANALYSE :\n"
-        "- Vérifie s'il y a 2 VRAIES chambres indépendantes (méfie-toi des doubles séjours sans porte, "
-        "chambres en enfilade, ou location d'une seule chambre en coloc existante).\n"
+        f"- Vérifie qu'il y a au moins {cfg.search.min_bedrooms} VRAIES chambres indépendantes "
+        "(méfie-toi des doubles séjours sans porte, chambres en enfilade, ou location d'une seule chambre "
+        "en coloc existante).\n"
         "- Donne un score entier de 0 à 10.\n"
         f"{draft_rule}\n"
         "- Choisis la meilleure URL d'annonce parmi les URLs candidates fournies (ne l'invente jamais).\n\n"
+        f"{_EQUIPMENT_RULES}\n"
         "RÉPONDS UNIQUEMENT avec un objet JSON valide (sans texte autour) :\n"
         "{\n"
         '  "listings": [\n'
@@ -100,8 +151,9 @@ def _build_email_prompt(cfg: AppConfig, mail: RawEmail) -> str:
         '      "bedrooms": 2,\n'
         '      "zipcode": "75011",\n'
         '      "neighborhood": "Oberkampf / Parmentier",\n'
-        '      "two_real_bedrooms": "oui | non | a_verifier | inconnu",\n'
+        '      "real_bedrooms_ok": "oui | non | a_verifier | inconnu",\n'
         '      "colocation_ok": "oui | non | a_verifier | inconnu",\n'
+        f"{_EQUIPMENT_SCHEMA}"
         '      "score": 8,\n'
         '      "summary": "Résumé concis en 1-2 phrases.",\n'
         '      "pros": ["point fort 1"],\n'
@@ -139,17 +191,18 @@ def _build_batch_scoring_prompt(cfg: AppConfig, listings: list[Listing]) -> str:
             "city": item.city,
             "neighborhood": item.neighborhood,
             "furnished": item.furnished,
-            "description": item.description[:2500],
+            "description": item.description[:4000],
         }
         for idx, item in enumerate(listings)
     ]
     return (
         "Tu es un assistant expert de la recherche locative à Paris.\n"
         "Les annonces ci-dessous ont DÉJÀ été extraites et pré-filtrées par des règles dures.\n"
-        "Ta mission est UNIQUEMENT de les NOTER (0 à 10), évaluer les 2 vraies chambres et la colocation, "
-        "résumer points forts / points de vigilance, et rédiger un brouillon si demandé.\n"
+        "Ta mission est UNIQUEMENT de les NOTER (0 à 10), évaluer les vraies chambres, la colocation et les "
+        "équipements, résumer points forts / points de vigilance, et rédiger un brouillon si demandé.\n"
         "Ne modifie pas les faits structurés fournis ; renvoie EXACTEMENT une entrée par `index` reçu.\n\n"
         f"{_build_criteria_block(cfg)}\n"
+        f"{_EQUIPMENT_RULES}\n"
         f"{draft_rule}\n\n"
         "RÉPONDS UNIQUEMENT avec un objet JSON valide respectant exactement ce schéma :\n"
         "{\n"
@@ -157,8 +210,9 @@ def _build_batch_scoring_prompt(cfg: AppConfig, listings: list[Listing]) -> str:
         "    {\n"
         '      "index": 0,\n'
         '      "neighborhood": "quartier si déductible sinon null",\n'
-        '      "two_real_bedrooms": "oui | non | a_verifier | inconnu",\n'
+        '      "real_bedrooms_ok": "oui | non | a_verifier | inconnu",\n'
         '      "colocation_ok": "oui | non | a_verifier | inconnu",\n'
+        f"{_EQUIPMENT_SCHEMA}"
         '      "score": 8,\n'
         '      "summary": "Résumé concis en 1-2 phrases.",\n'
         '      "pros": ["point fort 1"],\n'
@@ -352,6 +406,8 @@ def _parse_analyzed_listings(
         score = _coerce_int(item.get("score"))
         score = max(0, min(10, score if score is not None else 5))
         draft = "" if suppress_draft else str(item.get("draft_message") or "").strip()
+        equipments = _normalize_equipments(item.get("equipments"))
+        score = apply_equipment_score(score, equipments)
         results.append(
             AnalyzedListing(
                 source=default_source,
@@ -363,7 +419,8 @@ def _parse_analyzed_listings(
                 bedrooms=_coerce_int(item.get("bedrooms")),
                 zipcode=str(item.get("zipcode") or "").strip() or None,
                 neighborhood=str(item.get("neighborhood") or "").strip() or None,
-                two_real_bedrooms=_normalize_flag(item.get("two_real_bedrooms")),
+                real_bedrooms_ok=_normalize_flag(item.get("real_bedrooms_ok")),
+                equipments=equipments,
                 colocation_ok=_normalize_flag(item.get("colocation_ok")),
                 score=score,
                 summary=str(item.get("summary") or "").strip(),
@@ -383,6 +440,8 @@ def _merge_scoring_result(
     """Fusionne la notation IA SANS jamais écraser les champs structurés issus de l'adaptateur."""
     score = _coerce_int(scored.get("score"))
     score = max(0, min(10, score if score is not None else 5))
+    equipments = _normalize_equipments(scored.get("equipments"))
+    score = apply_equipment_score(score, equipments)
     llm_neighborhood = str(scored.get("neighborhood") or "").strip() or None
     draft = "" if suppress_draft else str(scored.get("draft_message") or "").strip()
 
@@ -398,7 +457,8 @@ def _merge_scoring_result(
         bedrooms=listing.bedrooms,
         zipcode=listing.zipcode,
         neighborhood=listing.neighborhood or llm_neighborhood or listing.city,
-        two_real_bedrooms=_normalize_flag(scored.get("two_real_bedrooms")),
+        real_bedrooms_ok=_normalize_flag(scored.get("real_bedrooms_ok")),
+        equipments=equipments,
         colocation_ok=_normalize_flag(scored.get("colocation_ok")),
         score=score,
         summary=str(scored.get("summary") or "").strip(),
@@ -701,6 +761,7 @@ class ListingAnalyzer:
                 score=score,
                 summary="Extraction heuristique (sans IA). Vérifie l'annonce directement via le lien.",
                 draft_message=draft,
+                needs_check=["équipements non vérifiés"],
             )
         ]
 
@@ -723,6 +784,7 @@ class ListingAnalyzer:
             score=score,
             summary="Extraction heuristique (sans IA).",
             draft_message=draft,
+            needs_check=["équipements non vérifiés"],
         )
 
     def _heuristic_score(
@@ -731,11 +793,13 @@ class ListingAnalyzer:
         score = 6
         low = text.lower()
         if price is not None:
-            if price > self.cfg.search.budget_max * 1.1:
+            s = self.cfg.search
+            tolerance = s.budget_tolerance_pct / 100
+            if price > s.budget_max * (1 + tolerance):
                 score -= 3
-            elif price < self.cfg.search.budget_min * 0.9:
+            elif price < s.budget_min * (1 - tolerance):
                 score -= 1
-            elif self.cfg.search.budget_min <= price <= self.cfg.search.budget_max:
+            elif s.budget_min <= price <= (s.budget_comfort or s.budget_max):
                 score += 1
         if surface is not None and self.cfg.search.surface_min > 0:
             if surface < self.cfg.search.surface_min:
@@ -757,7 +821,7 @@ class ListingAnalyzer:
         intro = (
             "Bonjour,\nNous venons de voir votre annonce sur Gens de Confiance et elle correspond vraiment à ce que nous cherchons !"
             if source == "gensdeconfiance"
-            else "Bonjour,\nVotre appartement correspond exactement à notre recherche d'un 2 chambres longue durée."
+            else "Bonjour,\nVotre appartement correspond à notre recherche d'une colocation longue durée."
         )
         return (
             f"{intro}\n"

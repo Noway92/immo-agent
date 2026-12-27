@@ -38,7 +38,7 @@ def test_batching_7_listings_makes_2_ai_calls(tmp_path: Path):
                     {
                         "index": i,
                         "score": 8,
-                        "two_real_bedrooms": "oui",
+                        "real_bedrooms_ok": "oui",
                         "colocation_ok": "oui",
                         "summary": f"OK {i}",
                         "pros": [],
@@ -74,7 +74,7 @@ def test_batch_failure_falls_back_to_single_items_without_loss(tmp_path: Path):
                     {
                         "index": 0,
                         "score": 7,
-                        "two_real_bedrooms": "oui",
+                        "real_bedrooms_ok": "oui",
                         "colocation_ok": "a_verifier",
                         "summary": "Repris unitairement",
                         "pros": [],

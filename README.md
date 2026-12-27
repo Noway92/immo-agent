@@ -1,6 +1,6 @@
 # immo-paris-agent
 
-Agent local de veille locative à **Paris intra-muros (75)** pour une recherche d'appartement **T3 / 2 chambres minimum** en colocation à deux.
+Agent local de veille locative à **Paris intra-muros (75)** pour une recherche d'un appartement **4 pièces / 3 chambres minimum** en colocation à trois.
 
 ## Comment ça fonctionne (architecture hybride)
 
@@ -10,26 +10,26 @@ Agent local de veille locative à **Paris intra-muros (75)** pour une recherche 
    - **Jinka** via son API privée *(accès non officiel par jeton de session `LA_API_TOKEN`, intervalle ≥ 5 min ; couvre de nombreuses agences et Gens de Confiance)*.
    - **Gens de Confiance** via alertes e-mail Gmail IMAP *(mis en « plus tard » — voir `docs/actions-humaines.md`)*.
 2. **Déduplication SQLite (`data/immo.db`) :** clé canonique `site:site_id` + détection d'empreinte inter-sites (code postal + loyer + surface).
-3. **Règles dures avant IA :** rejet sans consommer de crédits IA si hors budget (±10 %), moins de 2 chambres / 3 pièces, ou hors Paris (`75xxx`). Les champs inconnus sont transmis avec la mention **« à vérifier »**.
-4. **Temps de trajet en transports à 10h00 (jour ouvré) :** calcul automatique via **Île-de-France Mobilités (PRIM)** *(gratuit sans CB ; bascule possible sur Google Routes API via `provider = "google"` dans `config.toml`)*. Rejet au-delà de **70 min** ; mention **« trajet limite »** entre **60 et 70 min**.
-5. **Notation IA par lots de 5 (`opencode run --archived`) :** utilise directement ton abonnement **GitHub Copilot** (`github-copilot/gpt-6-luna#low`), sans jamais écraser les données structurées. Reprise unitaire automatique si un lot échoue.
+3. **Règles dures avant IA :** rejet sans consommer de crédits IA si hors budget, hors bornes de pièces / chambres / surface, hors Paris (`75xxx`) ou si l'annonce écrit qu'elle refuse la colocation. Les champs inconnus sont transmis avec la mention **« à vérifier »**.
+4. **Temps de trajet en transports à 8h30 (jour ouvré), un seuil par colocataire :** calcul automatique via **Île-de-France Mobilités (PRIM)** *(gratuit sans CB ; bascule possible sur Google Routes API via `provider = "google"` dans `config.toml`)*. Chaque destination a son `limit_minutes` (mention **« trajet limite »**) et son `reject_minutes` (rejet). Si l'annonce ne donne que le code postal, une marge de 10 min s'applique et la carte indique **« estimé, à vérifier »**.
+5. **Notation IA par lots de 5 (`opencode run --archived`) :** utilise directement ton abonnement **GitHub Copilot** (`github-copilot/gpt-6-luna#low`), sans jamais écraser les données structurées. Reprise unitaire automatique si un lot échoue. Le code ajoute un bonus d'équipement (lave-linge +2, lave-vaisselle, cuisine complète, WC séparés +1, plafond +3) ; un lave-linge impossible à installer écarte l'annonce.
 6. **Livraison Discord via Webhook :** cartes vers `#annonces` (score ≥ 6) et `#annonce-secondaire` (score 3–5), plus alertes de santé préfixées `⚠️` en cas de silence diurne (08h–22h), blocage DataDome ou **jeton Jinka expiré**.
 
 ---
 
 ## Pour continuer le projet
 
-- Plan d'implémentation : `docs/plans/2026-12-08-sources-hybrides.md`
+- Plans : `docs/plans/2026-12-27-coloc-a-trois.md` (critères actuels), `docs/plans/2026-12-08-sources-hybrides.md` (sources)
 - Actions humaines (fait / à faire / plus tard) : `docs/actions-humaines.md`
 - Idées futures (envoi automatique de candidatures, etc.) : `docs/ameliorations-futures.md`
 
 ---
 
-## Prérequis avant de candidater (à faire ensemble à deux)
+## Prérequis avant de candidater (à faire ensemble)
 
 1. **Créer un DossierFacile commun (gratuit, service officiel de l'État)** sur [dossierfacile.logement.gouv.fr](https://www.dossierfacile.logement.gouv.fr/) :
    - Chacun crée son compte et dépose ses justificatifs (pièce d'identité, justificatif de domicile, contrat / certificat de scolarité, 3 derniers bulletins de salaire, dernier avis d'imposition, garants ou **[Visale](https://www.visale.fr/)**).
-   - L'un active le mode **« En colocation »** et invite l'autre → **un seul lien sécurisé et filigrané** validé en ~24 h.
+   - L'un active le mode **« En colocation »** et invite les autres → **un seul lien sécurisé et filigrané** validé en ~24 h.
 2. **Compléter `[applicants]` dans `config.toml`** : tant que des textes entre crochets `[...]` restent présents, les cartes Discord affichent *« Brouillon indisponible »* au lieu d'un texte à trous.
 
 ---
@@ -46,8 +46,8 @@ uv run immo-agent init
 
 ## Guide de configuration des 4 sources
 
-1. **SeLoger (e-mail) :** crée une alerte sur `seloger.com` (Location, Paris, 1 500–2 500 €, 3 pièces min) en fréquence **« immédiate »** vers ton Gmail. Les newsletters d'agences (*« dernières exclusivités »*) sont ignorées automatiquement.
-2. **Leboncoin (direct, non officiel) :** fais ta recherche sur `leboncoin.fr` (Location, Paris, 1 500–2 500 €, 2+ chambres, tri *Plus récentes*) et colle l'URL dans `[sources.leboncoin_api].search_urls` dans `config.toml` (`enabled = true`). Désactivable à tout moment via `enabled = false`.
+1. **SeLoger (e-mail) :** crée une alerte sur `seloger.com` (Location, Paris, 1 800–3 300 €, 4 pièces et 3 chambres min, 60 m² min) en fréquence **« immédiate »** vers ton Gmail. Les newsletters d'agences (*« dernières exclusivités »*) sont ignorées automatiquement.
+2. **Leboncoin (direct, non officiel) :** fais ta recherche sur `leboncoin.fr` (Location, Paris, 1 800–3 300 €, 3 à 4 chambres, tri *Plus récentes*) et colle l'URL dans `[sources.leboncoin_api].search_urls` dans `config.toml` (`enabled = true`). Désactivable à tout moment via `enabled = false`.
 3. **Jinka (API privée, non officiel) :** crée ton alerte sur `jinka.fr`, puis récupère ton jeton de session (`F12 → Application → Cookies → https://www.jinka.fr → LA_API_TOKEN`) et colle-le dans `JINKA_ACCESS_TOKEN` dans `.env`.
    - **Sécurité :** ce jeton donne accès à tout ton compte Jinka — ne le colle jamais dans une conversation ou un ticket.
    - **Expiration :** si le jeton expire (HTTP 401/403), le bot envoie une alerte `⚠️` sur Discord avec les étapes pour le renouveler.

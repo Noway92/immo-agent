@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from .commute import commute_status
 from .config import AppConfig
 from .models import AnalyzedListing
 
@@ -21,7 +22,22 @@ _SOURCE_LABELS = {
     "leboncoin": "Leboncoin",
 }
 
+_COMMUTE_LABELS = {
+    "OK": "OK",
+    "LIMITE": "TRAJET LIMITE",
+    "ESTIME": "ESTIMÉ, à vérifier",
+    "TROP_LOIN": "TROP LOIN",
+}
+
+_EQUIPMENT_LABELS = {
+    "washing_machine": "Lave-linge",
+    "dishwasher": "Lave-vaisselle",
+    "full_kitchen": "Cuisine complète",
+    "separate_wc": "WC séparés",
+}
+
 _FLAG_DISPLAY = {
+    "branchement": "Branchement",
     "oui": "Oui",
     "non": "Non",
     "a_verifier": "À vérifier",
@@ -85,8 +101,8 @@ def build_discord_payload(listing: AnalyzedListing, cfg: AppConfig) -> dict[str,
             "inline": True,
         },
         {
-            "name": "2 vraies chambres",
-            "value": _FLAG_DISPLAY.get(listing.two_real_bedrooms, listing.two_real_bedrooms),
+            "name": f"{cfg.search.min_bedrooms} vraies chambres",
+            "value": _FLAG_DISPLAY.get(listing.real_bedrooms_ok, listing.real_bedrooms_ok),
             "inline": True,
         },
         {
@@ -96,17 +112,22 @@ def build_discord_payload(listing: AnalyzedListing, cfg: AppConfig) -> dict[str,
         },
     ]
 
+    if listing.equipments:
+        fields.append(
+            {
+                "name": "Équipements",
+                "value": " · ".join(
+                    f"{label} : {_FLAG_DISPLAY.get(listing.equipments.get(key, 'inconnu'), 'Inconnu')}"
+                    for key, label in _EQUIPMENT_LABELS.items()
+                ),
+                "inline": False,
+            }
+        )
+
     if listing.commutes:
         commute_lines: list[str] = []
-        limit_min = cfg.commute.limit_minutes
-        reject_min = cfg.commute.reject_minutes
         for c in listing.commutes:
-            if c.duration_minutes > reject_min:
-                status = "TROP LOIN"
-            elif c.duration_minutes > limit_min:
-                status = "TRAJET LIMITE"
-            else:
-                status = "OK"
+            status = _COMMUTE_LABELS[commute_status(c, cfg)]
             via = f" ({' -> '.join(c.lines)})" if c.lines else ""
             commute_lines.append(f"- **{c.destination_name}** : {c.duration_minutes} min{via} [{status}]")
         fields.append(
@@ -147,7 +168,7 @@ def build_discord_payload(listing: AnalyzedListing, cfg: AppConfig) -> dict[str,
         fields.append(
             {
                 "name": "Message de candidature",
-                "value": "Brouillon indisponible — complète la section `[applicants]` dans `config.toml` avec ton pote.",
+                "value": "Brouillon indisponible — complète la section `[applicants]` dans `config.toml` avec tes colocs.",
                 "inline": False,
             }
         )

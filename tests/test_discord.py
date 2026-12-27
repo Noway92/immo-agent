@@ -17,7 +17,7 @@ def test_build_discord_payload_blocks_accidental_mentions(tmp_path: Path):
         bedrooms=2,
         zipcode="75011",
         neighborhood="Voltaire",
-        two_real_bedrooms="oui",
+        real_bedrooms_ok="oui",
         colocation_ok="oui",
         score=8,
         summary="Très bel appart calme sur cour.",

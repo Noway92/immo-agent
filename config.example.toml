@@ -1,53 +1,73 @@
-# Configuration de votre recherche d'appartement à deux à Paris
+# Configuration de votre recherche d'appartement en colocation à Paris
 # Copiez ce fichier en config.toml (ou lancez `uv run immo-agent init`) puis adaptez vos critères.
 
 [search]
 city = "Paris"
 paris_only = true              # Rejette les codes postaux connus hors 75xxx
-# Arrondissements visés
-target_areas = [
-    "75001", "75002", "75003", "75004", "75005", "75006", "75007", "75008", "75009", "75010",
-    "75011", "75012", "75013", "75014", "75015", "75016", "75017", "75018", "75019", "75020",
-]
-budget_min = 1500              # Loyer min charges comprises (€/mois)
-budget_max = 2500              # Loyer max charges comprises (€/mois) pour les deux
-surface_min = 0                # Surface min (m², 0 = pas de minimum)
-min_bedrooms = 2               # 2 vraies chambres séparées
+# Secteurs préférés (indication pour la note, pas un filtre)
+target_areas = ["75001", "75006", "75007", "75008", "75013", "75014", "75015", "75016", "75116"]
+roommates = 3
+budget_min = 1800              # Loyer total charges comprises (€/mois)
+budget_max = 3300
+budget_tolerance_pct = 0       # Tolérance autour des bornes (%), 0 = strict
+budget_comfort = 2700          # À ce prix ou moins : note plus haute (0 = désactivé)
+surface_min = 60               # m² (0 = pas de minimum)
+min_rooms = 4                  # 0 = pas de limite
+max_rooms = 7
+min_bedrooms = 3
+max_bedrooms = 4
 furnished = "indifferent"      # "meuble", "vide", ou "indifferent"
 long_term_only = true          # Écarte les baux mobilité / saisonniers / étudiants 9 mois
-colocation_required = true     # Vérifie que la colocation n'est pas refusée
+colocation_required = true     # Rejette les annonces qui refusent la colocation
 extra_preferences = """
-- 2 vraies chambres indépendantes (pas de chambres en enfilade, pas de faux T3 avec double séjour sans porte)
-- Proche d'un métro pratique
-- DPE idéalement entre A et E (signaler si F ou G)
+- Au moins 3 VRAIES chambres indépendantes (pas d'enfilade, pas de séjour compté comme chambre)
+- L'appartement entier est à louer (pas une seule chambre dans une colocation existante)
+- Chambres assez grandes pour un lit, un bureau et une armoire : idéalement les 3, au minimum 2
+- Une grande pièce de vie et de la lumière sont des plus ; 70 m² ou plus mérite une meilleure note
+- Métro, RER ou tram proche : meilleure note
+- Signaler en point de vigilance un DPE F ou G
 """
 
 [commute]
 enabled = true
 # "auto" utilise GOOGLE_MAPS_API_KEY si présent, sinon IDFM_API_KEY (gratuit sans CB sur prim.iledefrance-mobilites.fr)
 provider = "auto"
-limit_minutes = 60
+limit_minutes = 60             # Valeurs de repli si une destination n'a pas les siennes
 reject_minutes = 70
-departure_hour = 10
-departure_minute = 0
+imprecise_margin_minutes = 10  # Annonce avec le seul code postal : rejet au-delà de reject + 10
+departure_hour = 8
+departure_minute = 30
 
+# Une section par colocataire : au-delà de limit = « trajet limite », au-delà de reject = annonce écartée
 [[commute.destinations]]
-name = "Destination 1"
+name = "Colocataire 1"
 address = "Jardin du Luxembourg, 75006 Paris"
 lat = 48.8462
 lon = 2.3372
+limit_minutes = 40
+reject_minutes = 45
 
 [[commute.destinations]]
-name = "Destination 2"
-address = "13-15 Avenue du Maréchal Juin, 92360 Meudon-la-Forêt"
-lat = 48.7878
-lon = 2.2171
+name = "Colocataire 2"
+address = "Gare de Lyon, 75012 Paris"
+lat = 48.8443
+lon = 2.3744
+limit_minutes = 60
+reject_minutes = 65
+
+[[commute.destinations]]
+name = "Colocataire 3"
+address = "La Défense, 92800 Puteaux"
+lat = 48.8918
+lon = 2.2362
+limit_minutes = 75
+reject_minutes = 75
 
 [applicants]
-# À compléter avec ton pote (tant que des crochets [...] restent, la carte affiche "Brouillon indisponible")
-names = "[Prénom 1] et [Prénom 2]"
-situation = "Deux amis en recherche d'un T3 (2 chambres) longue durée"
-combined_income = "[Ex: 5 500 € net/mois cumulés ou statut]"
+# Tant que des crochets [...] restent, la carte affiche "Brouillon indisponible"
+names = "[Prénom 1], [Prénom 2] et [Prénom 3]"
+situation = "Trois colocataires en recherche d'un appartement 3 chambres en longue durée"
+combined_income = "[Ex: revenus de chacun ou cumulés]"
 guarantors = "[Ex: Garants familiaux / Garantie Visale]"
 move_in_date = "[Ex: Dès que possible / Date souhaitée]"
 dossier_facile_url = ""        # Optionnel : lien de votre DossierFacile commun
@@ -122,7 +142,7 @@ min_hours_between_alerts = 24  # Au plus 1 alerte par source et par 24 h
 consecutive_errors_threshold = 3
 
 [health.silence_hours]
-seloger = 6
-jinka = 12
-leboncoin = 12
+seloger = 48
+jinka = 48
+leboncoin = 48
 gensdeconfiance = 0            # 0 = désactivé (mettre 48 une fois l'alerte GDC activée)

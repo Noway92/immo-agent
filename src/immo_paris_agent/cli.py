@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .analyzer import ListingAnalyzer
-from .commute import CommuteCalculator
+from .commute import CommuteCalculator, commute_status
 from .config import load_config
 from .costs import render_cost_report_html
 from .discord import DiscordNotifier
@@ -82,24 +82,25 @@ def cmd_test_discord(args: argparse.Namespace) -> int:
     notifier = DiscordNotifier(cfg)
     sample = AnalyzedListing(
         source="gensdeconfiance",
-        title="Test de connexion — T3 lumineux 2 chambres (Paris 11e)",
+        title="Test de connexion — 4 pièces lumineux, 3 chambres (Paris 15e)",
         url="https://gensdeconfiance.com/",
-        price=2050,
-        surface=58.0,
-        rooms=3,
-        bedrooms=2,
-        zipcode="75011",
-        neighborhood="Parmentier / Oberkampf",
-        two_real_bedrooms="oui",
+        price=2650,
+        surface=78.0,
+        rooms=4,
+        bedrooms=3,
+        zipcode="75015",
+        neighborhood="Vaugirard",
+        real_bedrooms_ok="oui",
         colocation_ok="oui",
+        equipments={"washing_machine": "oui", "dishwasher": "oui", "full_kitchen": "oui", "separate_wc": "inconnu"},
         score=9,
         summary="Ceci est un message de test d'immo-paris-agent. Votre salon Discord est bien connecté !",
-        pros=["2 vraies chambres indépendantes", "Dans le budget (2 050 € CC)", "Métro ligne 3 à 2 min"],
+        pros=["3 vraies chambres indépendantes", "Dans le budget (2 650 € CC)", "Métro à 2 min"],
         red_flags=["Annonce fictive de test"],
         draft_message=(
             "Bonjour,\n"
-            "Votre appartement rue Oberkampf nous plaît beaucoup ! Nous sommes deux amis "
-            "en recherche d'un 2 chambres longue durée avec un dossier complet prêt sur DossierFacile.\n"
+            "Votre appartement nous plaît beaucoup ! Nous sommes trois en recherche d'une colocation "
+            "longue durée avec un dossier complet prêt sur DossierFacile.\n"
             "Serait-il possible de convenir d'une visite ?\nBien cordialement"
         ),
     )
@@ -124,25 +125,28 @@ def cmd_test_ai(args: argparse.Namespace) -> int:
     sample = Listing(
         site="seloger",
         site_id="TEST001",
-        url="https://www.seloger.com/annonces/locations/appartement/paris-11eme-75/test.htm",
-        title="Appartement 3 pièces 56 m² Paris 11e — Idéal colocation",
+        url="https://www.seloger.com/annonces/locations/appartement/paris-15eme-75/test.htm",
+        title="Appartement 4 pièces 80 m² Paris 15e — Idéal colocation",
         description=(
-            "Quartier Parmentier, au 3e étage avec ascenseur, appartement meublé de 56 m² comprenant "
-            "un séjour lumineux, une cuisine équipée et 2 vraies chambres indépendantes de 11 et 12 m². "
-            "Bail meublé 1 an renouvelable. Colocation acceptée (2 colocataires). DPE D. "
-            "Loyer : 2 100 € charges comprises."
+            "Quartier Vaugirard, au 3e étage avec ascenseur, appartement meublé de 80 m² comprenant "
+            "un grand séjour lumineux et 3 vraies chambres indépendantes de 10, 11 et 12 m². "
+            "Cuisine séparée avec plan de travail, plaques 4 feux, four et lave-vaisselle. "
+            "Emplacement et arrivée d'eau pour lave-linge. WC séparés de la salle de bain. "
+            "Bail meublé 1 an renouvelable. Colocation de 3 personnes acceptée. DPE D. "
+            "Loyer : 2 650 € charges comprises."
         ),
-        price=2100,
-        surface=56.0,
-        rooms=3,
-        bedrooms=2,
-        zipcode="75011",
-        city="Paris 11e",
+        price=2650,
+        surface=80.0,
+        rooms=4,
+        bedrooms=3,
+        zipcode="75015",
+        city="Paris 15e",
         furnished=True,
     )
     print(f"Test du backend IA '{cfg.ai.backend}' (modèle : {cfg.ai.model})...")
     result = analyzer.analyze_listing(sample)
-    print(f"OK ! Score : {result.score}/10 | 2 chambres : {result.two_real_bedrooms} | Coloc : {result.colocation_ok}")
+    print(f"OK ! Score : {result.score}/10 | Chambres : {result.real_bedrooms_ok} | Coloc : {result.colocation_ok}")
+    print(f"Équipements : {result.equipments}")
     print(f"Résumé : {result.summary}")
     print(f"Points forts : {result.pros}")
     print(f"Vigilance : {result.red_flags}")
@@ -265,10 +269,12 @@ def cmd_test_commute(args: argparse.Namespace) -> int:
         print("Aucun itinéraire trouvé.")
         return 1
     for c in commutes:
-        if c.duration_minutes > cfg.commute.reject_minutes:
-            status = f"REJET (> {cfg.commute.reject_minutes} min)"
-        elif c.duration_minutes > cfg.commute.limit_minutes:
-            status = f"LIMITE ({cfg.commute.limit_minutes}-{cfg.commute.reject_minutes} min)"
+        limit, reject = cfg.commute.thresholds(c.destination_name)
+        state = commute_status(c, cfg)
+        if state == "TROP_LOIN":
+            status = f"REJET (> {reject} min)"
+        elif state == "LIMITE":
+            status = f"LIMITE ({limit}-{reject} min)"
         else:
             status = "OK"
         via = f" ({' -> '.join(c.lines)})" if c.lines else ""
@@ -402,7 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("once", help="Exécute un seul cycle puis s'arrête")
     sub.add_parser("test-discord", help="Envoie une fausse annonce de test sur Discord")
     sub.add_parser("test-gmail", help="Vérifie la connexion IMAP Gmail et liste les alertes récentes")
-    sub.add_parser("test-ai", help="Teste l'analyse IA sur une annonce T3 fictive")
+    sub.add_parser("test-ai", help="Teste l'analyse IA sur une annonce de colocation fictive")
     ts_p = sub.add_parser("test-source", help="Teste un adaptateur de source sans écrire d'annonce ni appeler l'IA")
     ts_p.add_argument("name", help=f"Nom de la source ({', '.join(list_registered_sources()) or 'seloger|leboncoin|jinka'})")
     ts_p.add_argument("--include-seen", action="store_true", help="Inclut les mails/annonces déjà vus")

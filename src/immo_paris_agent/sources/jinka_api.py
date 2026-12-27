@@ -108,6 +108,11 @@ def parse_jinka_ad(ad: dict[str, Any]) -> tuple[Listing | None, str | None]:
     title = str(ad.get("title") or " - ".join(default_title_parts)).strip()
     description = str(ad.get("description") or "").strip()
 
+    # Une position « estimated_zone » est un centre de quartier déduit : pas assez fiable
+    lat, lon = _safe_float(ad.get("lat")), _safe_float(ad.get("lng"))
+    if ad.get("estimated_zone") or lat is None or lon is None:
+        lat = lon = None
+
     return (
         Listing(
             site="jinka",
@@ -125,6 +130,8 @@ def parse_jinka_ad(ad: dict[str, Any]) -> tuple[Listing | None, str | None]:
             neighborhood=neighborhood,
             furnished=ad.get("furnished") if isinstance(ad.get("furnished"), bool) else None,
             published_at=str(ad.get("created_at") or "").strip() or None,
+            lat=lat,
+            lon=lon,
         ),
         None,
     )

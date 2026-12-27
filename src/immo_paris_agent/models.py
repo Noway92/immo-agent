@@ -39,6 +39,8 @@ class Listing:
     neighborhood: str | None = None
     furnished: bool | None = None
     published_at: str | None = None
+    lat: float | None = None  # renseignées seulement si la source donne une position fiable
+    lon: float | None = None
 
     @property
     def source(self) -> str:
@@ -54,6 +56,7 @@ class CommuteInfo:
     lines: list[str] = field(default_factory=list)
     within_limit: bool = True
     provider: str = ""
+    estimated: bool = False  # calculé depuis le seul code postal
 
 
 @dataclass(slots=True)
@@ -71,7 +74,7 @@ class AnalyzedListing:
     bedrooms: int | None = None
     zipcode: str | None = None
     neighborhood: str | None = None
-    two_real_bedrooms: str = "inconnu"  # "oui" | "non" | "a_verifier" | "inconnu"
+    real_bedrooms_ok: str = "inconnu"  # "oui" | "non" | "a_verifier" | "inconnu"
     colocation_ok: str = "inconnu"  # "oui" | "non" | "a_verifier" | "inconnu"
     score: int = 5  # 0..10
     summary: str = ""
@@ -81,6 +84,8 @@ class AnalyzedListing:
     duplicate_hint: str | None = None
     commutes: list[CommuteInfo] = field(default_factory=list)
     needs_check: list[str] = field(default_factory=list)
+    # washing_machine / dishwasher / full_kitchen / separate_wc -> "oui" | "branchement" | "non" | "inconnu"
+    equipments: dict[str, str] = field(default_factory=dict)
 
 
 SourceEventKind = Literal["ok", "blocked", "auth_expired", "error", "parse_failed"]

@@ -353,6 +353,7 @@ class AgentPipeline:
                 bedrooms=raw.bedrooms,
                 zipcode=raw.zipcode,
                 cfg=self.cfg.search,
+                text=f"{raw.title}\n{raw.description}",
             )
             if not verdict.accepted:
                 if self.storage.save_raw_listing(raw, status="rejected", reason=verdict.reject_reason):
@@ -469,6 +470,9 @@ class AgentPipeline:
         return self._deliver_analyzed_item(item, report)
 
     def _deliver_analyzed_item(self, item: AnalyzedListing, report: CycleReport) -> bool:
+        if self.cfg.search.colocation_required and item.colocation_ok == "non":
+            item.score = min(item.score, 2)  # refus vu par l'IA : jamais posté
+
         similar = self.storage.find_similar_listing(item.price, item.surface, item.zipcode)
         if similar:
             prev_source, prev_url = similar

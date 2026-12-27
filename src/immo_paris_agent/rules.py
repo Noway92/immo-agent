@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from .config import SearchConfig
@@ -12,6 +13,18 @@ class RuleVerdict:
     accepted: bool
     reject_reason: str | None = None
     needs_check: list[str] = field(default_factory=list)
+
+
+# Refus écrit noir sur blanc : inutile de dépenser un appel IA
+_NO_COLOCATION_RE = re.compile(
+    r"pas de colocation"
+    r"|colocations?\s*(?:n['’]\s*(?:est|sont)\s+pas|non|pas)\s+(?:acceptée|autorisée|possible|souhaitée|admise)"
+    r"|colocations?\s+(?:est\s+|sont\s+)?(?:refusée|interdite|exclue|impossible)"
+    r"|colocations?\s*:\s*non\b"
+    r"|n['’]\s*accept\w*\s+pas\s+(?:la\s+|les\s+|de\s+|une\s+)?colocation"
+    r"|(?:aucune|refus de(?: la)?)\s+colocation",
+    re.IGNORECASE,
+)
 
 
 def _extract_zipcode5(zipcode: str | None) -> str | None:
@@ -29,14 +42,19 @@ def evaluate_hard_rules(
     bedrooms: int | None,
     zipcode: str | None,
     cfg: SearchConfig,
+    text: str = "",
 ) -> RuleVerdict:
     """Applique les règles déterministes dérivées de `config.toml` avant toute notation IA."""
     needs_check: list[str] = []
 
-    # 1. Budget (±10 % pour tolérer les écarts CC / HC selon les portails)
+    if cfg.colocation_required and _NO_COLOCATION_RE.search(text):
+        return RuleVerdict(accepted=False, reject_reason="colocation_refusee")
+
+    # 1. Budget (tolérance configurable pour les écarts CC / HC selon les portails)
     if price is not None:
-        max_allowed = cfg.budget_max * 1.10
-        min_allowed = cfg.budget_min * 0.90 if cfg.budget_min > 0 else 0
+        tolerance = cfg.budget_tolerance_pct / 100
+        max_allowed = cfg.budget_max * (1 + tolerance)
+        min_allowed = cfg.budget_min * (1 - tolerance) if cfg.budget_min > 0 else 0
         if price > max_allowed:
             return RuleVerdict(accepted=False, reject_reason=f"budget_trop_eleve ({price}€ > {int(max_allowed)}€)")
         if min_allowed > 0 and price < min_allowed:
@@ -44,12 +62,28 @@ def evaluate_hard_rules(
     else:
         needs_check.append("loyer inconnu")
 
-    # 2. Chambres / pièces (dérivé de min_bedrooms)
+    # 2. Chambres / pièces : les deux sont vérifiées quand elles sont connues
+    # « 0 » signifie souvent « non renseigné » selon les portails
+    rooms = rooms or None
+    if not bedrooms and (rooms is None or rooms > 1):
+        bedrooms = None
+
+    if rooms is not None:
+        if cfg.min_rooms and rooms < cfg.min_rooms:
+            return RuleVerdict(accepted=False, reject_reason=f"pieces_insuffisantes ({rooms} < {cfg.min_rooms})")
+        if cfg.max_rooms and rooms > cfg.max_rooms:
+            return RuleVerdict(accepted=False, reject_reason=f"pieces_trop_nombreuses ({rooms} > {cfg.max_rooms})")
+
     if bedrooms is not None:
         if bedrooms < cfg.min_bedrooms:
             return RuleVerdict(
                 accepted=False,
                 reject_reason=f"chambres_insuffisantes ({bedrooms} < {cfg.min_bedrooms})",
+            )
+        if cfg.max_bedrooms and bedrooms > cfg.max_bedrooms:
+            return RuleVerdict(
+                accepted=False,
+                reject_reason=f"chambres_trop_nombreuses ({bedrooms} > {cfg.max_bedrooms})",
             )
     elif rooms is not None:
         if rooms < cfg.min_bedrooms + 1:

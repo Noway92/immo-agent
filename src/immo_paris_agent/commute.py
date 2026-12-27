@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -35,6 +35,10 @@ class CommuteEvaluation:
     reject_reason: str | None = None
     needs_check: list[str] = field(default_factory=list)
     limit_warnings: list[str] = field(default_factory=list)
+
+
+# « Paris », « Paris 15e » : une ville ou un arrondissement, pas un quartier
+_CITY_ONLY_RE = re.compile(r"^\s*paris(\s*\d.*)?\s*$", re.IGNORECASE)
 
 
 def next_weekday_morning(hour: int = 10, minute: int = 0, now: datetime | None = None) -> datetime:
@@ -93,6 +97,30 @@ def build_origin_query(item: AnalyzedListing | Listing) -> str | None:
     if "paris" not in joined.lower() and (zipcode or "").startswith("75"):
         joined = f"{joined} Paris"
     return f"{joined}, France"
+
+
+def item_coords(item: AnalyzedListing | Listing) -> tuple[float, float] | None:
+    lat, lon = getattr(item, "lat", None), getattr(item, "lon", None)
+    return (lat, lon) if lat is not None and lon is not None else None
+
+
+def location_precision(item: AnalyzedListing | Listing) -> str:
+    """'precise' (coordonnées ou quartier), 'imprecise' (code postal seul) ou 'none'."""
+    if item_coords(item):
+        return "precise"
+    neighborhood = (getattr(item, "neighborhood", None) or "").strip()
+    if neighborhood and not _CITY_ONLY_RE.match(neighborhood):
+        return "precise"
+    zipcode = (getattr(item, "zipcode", None) or "").strip() or extract_location_from_url(item.url)[0]
+    return "imprecise" if zipcode and zipcode != "75000" else "none"
+
+
+def commute_status(info: CommuteInfo, cfg: AppConfig) -> str:
+    """'OK', 'LIMITE', 'ESTIME' (au-delà du maximum mais position floue) ou 'TROP_LOIN'."""
+    limit, reject = cfg.commute.thresholds(info.destination_name)
+    if info.duration_minutes > reject:
+        return "ESTIME" if info.estimated else "TROP_LOIN"
+    return "LIMITE" if info.duration_minutes > limit else "OK"
 
 
 def parse_google_routes_response(
@@ -186,12 +214,14 @@ class CommuteCalculator:
             return "idfm"
         return None
 
-    def compute_for_origin(self, origin_query: str) -> list[CommuteInfo]:
+    def compute_for_origin(
+        self, origin_query: str, coords: tuple[float, float] | None = None
+    ) -> list[CommuteInfo]:
         provider = self.active_provider()
         if not provider:
             return []
 
-        cache_key = f"{provider}|{origin_query.strip().lower()}"
+        cache_key = f"{provider}|{origin_query.strip().lower()}|{coords or ''}"
         if cache_key in self._origin_cache:
             return list(self._origin_cache[cache_key])
 
@@ -203,11 +233,11 @@ class CommuteCalculator:
         with httpx.Client(timeout=15.0) as client:
             if provider == "google":
                 for dest in self.cfg.commute.destinations:
-                    info = self._query_google(client, origin_query, dest, departure)
+                    info = self._query_google(client, origin_query, dest, departure, coords)
                     if info:
                         results.append(info)
             elif provider == "idfm":
-                origin_coords = self._geocode_ban(client, origin_query)
+                origin_coords = coords or self._geocode_ban(client, origin_query)
                 if not origin_coords:
                     logger.warning("Géocodage BAN sans résultat pour '%s'", origin_query)
                     return []
@@ -221,7 +251,11 @@ class CommuteCalculator:
         return results
 
     def evaluate_item(self, item: Listing | AnalyzedListing) -> CommuteEvaluation:
-        """Évalue le trajet d'une annonce : > reject_minutes = rejet, limit..reject = trajet limite, échec = à vérifier."""
+        """Évalue le trajet selon les seuils de chaque destination.
+
+        > rejet = annonce écartée ; limite..rejet = « trajet limite » ; échec de calcul = à vérifier.
+        Avec le seul code postal, le rejet n'intervient qu'au-delà de rejet + marge.
+        """
         if not self.cfg.commute.enabled or not self.cfg.commute.destinations:
             return CommuteEvaluation()
 
@@ -229,12 +263,14 @@ class CommuteCalculator:
         if not provider:
             return CommuteEvaluation(needs_check=["trajet non calculé (aucune clé IDFM/Google)"])
 
-        origin = build_origin_query(item)
-        if not origin:
+        precision = location_precision(item)
+        coords = item_coords(item)
+        origin = build_origin_query(item) or (f"{coords[0]},{coords[1]}" if coords else None)
+        if not origin or precision == "none":
             return CommuteEvaluation(needs_check=["trajet non calculé (localisation inconnue)"])
 
         try:
-            commutes = self.compute_for_origin(origin)
+            commutes = self.compute_for_origin(origin, coords)
         except Exception as exc:
             logger.warning("Erreur de calcul des trajets pour '%s' : %s", origin, exc)
             return CommuteEvaluation(needs_check=["trajet non calculé (erreur API)"])
@@ -242,23 +278,36 @@ class CommuteCalculator:
         if not commutes:
             return CommuteEvaluation(needs_check=["trajet non calculé (réponse vide)"])
 
-        limit_min = self.cfg.commute.limit_minutes
-        reject_min = self.cfg.commute.reject_minutes
-        too_far = [c for c in commutes if c.duration_minutes > reject_min]
+        imprecise = precision == "imprecise"
+        margin = self.cfg.commute.imprecise_margin_minutes if imprecise else 0
+        commutes = [replace(c, estimated=imprecise) for c in commutes]
+        thresholds = {c.destination_name: self.cfg.commute.thresholds(c.destination_name) for c in commutes}
+
+        too_far = [c for c in commutes if c.duration_minutes > thresholds[c.destination_name][1] + margin]
         if too_far:
-            worst = max(too_far, key=lambda c: c.duration_minutes)
+            worst = max(too_far, key=lambda c: c.duration_minutes - thresholds[c.destination_name][1])
+            reject_min = thresholds[worst.destination_name][1]
             return CommuteEvaluation(
                 commutes=commutes,
                 rejected=True,
                 reject_reason=f"trajet_trop_long ({worst.destination_name}: {worst.duration_minutes} min > {reject_min} min)",
             )
 
-        borderline = [c for c in commutes if limit_min < c.duration_minutes <= reject_min]
-        limit_warnings = [
-            f"trajet limite vers {c.destination_name} ({c.duration_minutes} min, seuil {limit_min}-{reject_min} min)"
-            for c in borderline
-        ]
+        limit_warnings: list[str] = []
+        for c in commutes:
+            limit_min, reject_min = thresholds[c.destination_name]
+            status = commute_status(c, self.cfg)
+            if status == "LIMITE":
+                limit_warnings.append(
+                    f"trajet limite vers {c.destination_name} ({c.duration_minutes} min, seuil {limit_min}-{reject_min} min)"
+                )
+            elif status == "ESTIME":
+                limit_warnings.append(
+                    f"trajet vers {c.destination_name} peut-être trop long ({c.duration_minutes} min estimées, max {reject_min})"
+                )
         needs_check = list(limit_warnings)
+        if imprecise:
+            needs_check.append("trajets estimés depuis le code postal seul")
         if len(commutes) < len(self.cfg.commute.destinations):
             needs_check.append("trajet partiellement calculé")
         return CommuteEvaluation(
@@ -286,6 +335,7 @@ class CommuteCalculator:
         origin_query: str,
         dest: CommuteDestination,
         departure: datetime,
+        coords: tuple[float, float] | None = None,
     ) -> CommuteInfo | None:
         dest_obj: dict[str, Any]
         if dest.lat is not None and dest.lon is not None:
@@ -294,7 +344,11 @@ class CommuteCalculator:
             dest_obj = {"address": dest.address}
 
         body = {
-            "origin": {"address": origin_query},
+            "origin": (
+                {"location": {"latLng": {"latitude": coords[0], "longitude": coords[1]}}}
+                if coords
+                else {"address": origin_query}
+            ),
             "destination": dest_obj,
             "travelMode": "TRANSIT",
             "departureTime": departure.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -319,7 +373,7 @@ class CommuteCalculator:
                 resp.text[:200],
             )
             return None
-        return parse_google_routes_response(resp.json(), dest.name, self.cfg.commute.limit_minutes)
+        return parse_google_routes_response(resp.json(), dest.name, self.cfg.commute.thresholds(dest.name)[0])
 
     def _geocode_ban(self, client: httpx.Client, query: str) -> tuple[float, float] | None:
         resp = client.get(BAN_GEOCODE_URL, params={"q": query, "limit": 1})
@@ -368,4 +422,4 @@ class CommuteCalculator:
         if resp.status_code >= 400:
             logger.warning("IDFM PRIM API HTTP %s vers %s : %s", resp.status_code, dest.name, resp.text[:200])
             return None
-        return parse_idfm_journeys_response(resp.json(), dest.name, self.cfg.commute.limit_minutes)
+        return parse_idfm_journeys_response(resp.json(), dest.name, self.cfg.commute.thresholds(dest.name)[0])
