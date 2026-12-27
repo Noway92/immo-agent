@@ -21,7 +21,7 @@ Statuts : ✅ fait · ⏳ à faire · 🕓 plus tard (choisi par l'utilisateur).
 
 - ⏳ Lancer `uv run immo-agent watch` (PC allumé) : la veille ne tourne pas toute seule.
 - ⏳ SeLoger : vérifier qu'un e-mail de la nouvelle alerte (4 pièces et plus) arrive bien.
-- ⏳ Leboncoin bloque l'accès direct (DataDome) : en attendant, réactiver son alerte e-mail vers le même Gmail (ce chemin n'a pas encore été essayé sur un vrai mail).
+- ⏳ Leboncoin bloque l'accès direct (DataDome) : en attendant, créer une alerte e-mail vers le même Gmail, depuis le site web (Mes recherches → icône enveloppe ; l'aide de l'appli ne parle que de notifications). Ce chemin n'a pas encore été essayé sur un vrai mail.
 
 ## Plus tard
 

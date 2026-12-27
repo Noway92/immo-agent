@@ -7,7 +7,7 @@ requires-python = ">=3.12"
 dependencies = [
     "beautifulsoup4>=4.12.3",
     "httpx>=0.28.0",
-    "lbc>=1.1.2",
+    "lbc>=1.2.2",
     "python-dotenv>=1.0.1",
 ]
 

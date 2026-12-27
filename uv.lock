@@ -239,7 +239,7 @@ dev = [
 requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.12.3" },
     { name = "httpx", specifier = ">=0.28.0" },
-    { name = "lbc", specifier = ">=1.1.2" },
+    { name = "lbc", specifier = ">=1.2.2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3.0" },
     { name = "python-dotenv", specifier = ">=1.0.1" },
 ]
@@ -256,15 +256,15 @@ wheels = [
 
 [[package]]
 name = "lbc"
-version = "1.2.1"
+version = "1.2.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "curl-cffi" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5a/cf/9b5ddfe4087fbe9067d0a1e8d10d8440e86cf55d0af019bf449a8f6dcf1a/lbc-1.2.1.tar.gz", hash = "sha256:f5fca90211f902174b4d0bba6914d68813c1aa6ffb13e678c6d1798f824a0ff4", size = 17778, upload-time = "2026-11-26T18:14:00.019Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b3/c1/ae22928f0c33b5687ea84c3cd9096312931b429a99c69dc2902ae22e3453/lbc-1.2.4.tar.gz", hash = "sha256:1b9f8ed02ed598d9992edac81b15588c9e46e7ada7e529c01fab534f4cc2c0aa", size = 16787, upload-time = "2026-12-27T15:14:18.139Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/40/1c/281faf314d73aedfbd17a99bfee8903caaecf8c38cdc8b18364713aae489/lbc-1.2.1-py3-none-any.whl", hash = "sha256:2f150cc2bcf597490c7b84250027726f5dd2810b640fb28be8a81c7b5f072791", size = 21272, upload-time = "2026-11-26T18:13:59.119Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/09/79ab5bcef4bcab65ce12b5f888728c43ac93e37cad844f84c11e633bfed3/lbc-1.2.4-py3-none-any.whl", hash = "sha256:741373c2d02ed94187488ccac83202ec3f9c64af4013564a4e30a1bae43fa045", size = 21419, upload-time = "2026-12-27T15:14:17.23Z" },
 ]
 
 [[package]]

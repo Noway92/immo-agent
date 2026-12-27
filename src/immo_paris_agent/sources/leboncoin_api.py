@@ -103,7 +103,8 @@ class LeboncoinAPISource:
             return self._client_factory()
         import lbc  # type: ignore[import-not-found]
 
-        return lbc.Client()
+        # Une seule relance : le défaut (5) envoie 6 requêtes par refus et entretient le blocage DataDome
+        return lbc.Client(max_retries=1)
 
     def fetch(self, storage: Storage, *, include_seen: bool = False) -> SourceBatch:
         if not self.cfg.enabled or not self.cfg.search_urls:
