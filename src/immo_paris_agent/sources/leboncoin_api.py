@@ -55,6 +55,22 @@ def _extract_attr_map(ad: Any) -> dict[str, Any]:
     return {}
 
 
+def _lbc_client_class() -> type:
+    """`lbc.Client` qui envoie toujours le User-Agent de l'application mobile."""
+    import lbc  # type: ignore[import-not-found]
+
+    class Client(lbc.Client):
+        # shortcut: contourne un bug de lbc 1.2.4, à retirer quand sa branche iOS retournera une valeur
+        def _generate_user_agent(self) -> str:
+            # La bibliothèque ne renvoie rien une fois sur deux : Leboncoin répond alors 403
+            for _ in range(50):
+                if user_agent := super()._generate_user_agent():
+                    return user_agent
+            raise RuntimeError("lbc ne fournit aucun User-Agent")
+
+    return Client
+
+
 def parse_lbc_ad(ad: Any) -> Listing | None:
     url = str(getattr(ad, "url", "") or "").strip()
     ad_id = str(getattr(ad, "id", "") or "").strip() or None
@@ -101,10 +117,8 @@ class LeboncoinAPISource:
     def _build_client(self):
         if self._client_factory is not None:
             return self._client_factory()
-        import lbc  # type: ignore[import-not-found]
-
         # Une seule relance : le défaut (5) envoie 6 requêtes par refus et entretient le blocage DataDome
-        return lbc.Client(max_retries=1)
+        return _lbc_client_class()(max_retries=1)
 
     def fetch(self, storage: Storage, *, include_seen: bool = False) -> SourceBatch:
         if not self.cfg.enabled or not self.cfg.search_urls:

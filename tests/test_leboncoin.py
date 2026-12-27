@@ -130,3 +130,12 @@ def test_leboncoin_reads_3_pages_after_6h_outage_and_baseline_marks_without_disc
         assert storage.save_raw_listing(item, status="baseline") is True
     assert storage.get_stats()["discord_sent"] == 0
     assert storage.get_stats()["listings_seen"] == 3
+
+
+def test_lbc_client_always_sends_a_mobile_user_agent():
+    from immo_paris_agent.sources.leboncoin_api import _lbc_client_class
+
+    cls = _lbc_client_class()
+    client = cls.__new__(cls)  # sans __init__ : aucune requête réseau
+    assert all(client._generate_user_agent().startswith("LBC;") for _ in range(200))
+

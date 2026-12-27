@@ -142,8 +142,7 @@ Une seule livraison : rien ne dépend d'un déploiement intermédiaire, et des c
 
 - Ajout d'une règle dure « colocation refusée par écrit » : l'IA seule laissait passer ces annonces.
 - Ajout d'un barème dans les consignes IA : une information absente ne fait plus descendre la note sous 5.
-- Leboncoin : réactiver son alerte e-mail tant que l'accès direct est bloqué (l'inverse de la consigne prévue plus haut).
+- Leboncoin : le blocage venait d'un bug de `lbc` (branche iOS sans User-Agent), contourné le 27/12. Recherche limitée au département 75 (`locations=d_75`) au lieu d'un disque qui ramenait surtout la banlieue. L'alerte e-mail Leboncoin n'est plus qu'un secours.
 - Silences de santé portés à 48 h (critères étroits, annonces rares).
-- Leboncoin : accès direct bloqué par DataDome depuis le 11/12 au moins ; filtres de la nouvelle URL non vérifiés en réel.
 - Premier cycle lancé avec un plafond de 40 cartes, une seule fois, pour ne pas perdre les pages 2 et 3 de Jinka.
 
