@@ -17,8 +17,9 @@ class RuleVerdict:
 
 # Refus écrit noir sur blanc : inutile de dépenser un appel IA
 _NO_COLOCATION_RE = re.compile(
-    # « à la chambre » ou « de plus de 3 » n'excluent pas un bail unique à trois
-    r"(?:pas de|aucune) colocations?(?!\s+(?:à|a)\s+la\s+chambre|\s+de\s+plus\s+de\s+(?:[3-9]|trois|quatre))"
+    r"(?:"
+    # « de plus de 3 » n'exclut pas une colocation à trois
+    r"(?:pas de|aucune) colocations?(?!\s+de\s+plus\s+de\s+(?:[3-9]|trois|quatre))"
     r"|colocations?\s*(?:n['’]\s*(?:est|sont)\s+(?:\w+\s+)?pas|non|pas)\s+"
     r"(?:acceptée?|autorisée?|possible|souhaitée?|admise?|envisageable)"
     r"|colocations?\s+(?:est\s+|sont\s+)?(?:refusée?|interdite?|exclue?|impossible)"
@@ -26,7 +27,9 @@ _NO_COLOCATION_RE = re.compile(
     r"|colocations?\s*:?\s*s['’]\s*abstenir"
     r"|(?:n['’]\s*accept\w*|ne\s+souhaite)\s+pas\s+(?:la\s+|les\s+|de\s+|une\s+)?colocation"
     r"|(?:ne convient pas|non adaptée?|pas adaptée?)\s+(?:à|a|pour)\s+(?:la |une |de la )?colocation"
-    r"|refuse?\s+(?:de\s+)?(?:la\s+|les\s+|toute\s+)?colocation",
+    r"|refuse?\s+(?:de\s+)?(?:la\s+|les\s+|toute\s+)?colocation"
+    # « à la chambre » refuse les baux séparés, pas un bail unique à trois
+    r")(?!s?\s+(?:à|a)\s+la\s+chambre)",
     re.IGNORECASE,
 )
 

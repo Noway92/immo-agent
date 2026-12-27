@@ -241,6 +241,8 @@ def test_written_colocation_refusal_is_rejected(text):
         "Colocation : non meublé possible",
         "Colocation : non-fumeurs de préférence",
         "Pas de colocation de plus de 3 personnes",
+        "Le bailleur refuse la colocation à la chambre",
+        "Nous n'acceptons pas la colocation à la chambre",
     ],
 )
 def test_colocation_welcome_is_kept(text):
@@ -279,6 +281,6 @@ def test_pipeline_rejects_written_refusal_and_treats_zero_as_unknown(tmp_path: P
     assert [(x.site_id, x.surface, x.rooms, x.bedrooms) for x in sent] == [("2", None, None, None)]
 
 
-@pytest.mark.parametrize("label", ["15e", "15ème arrondissement", "75015", "Paris XVe", "Paris - 15e"])
+@pytest.mark.parametrize("label", ["15e", "15ème arrondissement", "75015", "Paris XVe", "Paris - 15e", "Paris 15e (75015)", "75015 Paris", "15ème arrondissement de Paris"])
 def test_arrondissement_alone_is_not_a_neighborhood(tmp_path: Path, label):
     assert not _evaluate(tmp_path, {**BASE, "A": 80}, neighborhood=label)[1].rejected

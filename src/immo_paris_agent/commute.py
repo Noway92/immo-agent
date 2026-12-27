@@ -39,8 +39,7 @@ class CommuteEvaluation:
 
 # « Paris », « Paris 15e » : une ville ou un arrondissement, pas un quartier
 _CITY_ONLY_RE = re.compile(
-    r"^\s*(?:paris\b)?[\s,(-]*"
-    r"(?:(?:75\d{3}|(?:\d{1,2}|[ivx]+)(?:\s*(?:er|e|ème|eme))?)(?:\s*arrondissement|\s*arr\.?)?)?[\s)]*$",
+    r"^(?:\b(?:paris|arrondissement|arr|de|75\d{3})\b|\b(?:\d{1,2}|[ivx]+)(?:er|e|ème|eme)?\b|[\s,.()-])+$",
     re.IGNORECASE,
 )
 
